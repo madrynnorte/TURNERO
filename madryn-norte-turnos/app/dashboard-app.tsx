@@ -18,7 +18,6 @@ import {
   Move,
   Minus,
   Plus,
-  Printer,
   RotateCcw,
   Save,
   Search,
@@ -38,6 +37,8 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import IncomePanel from "./income-panel";
+import ReservationPayment from "./reservation-payment";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -163,7 +164,7 @@ const navItems = [
   ["reservas", "Reservas", Clock3],
   ["cobros", "Cobros", CreditCard],
   ["personal", "Personal", Users],
-  ["reportes", "Reportes", BarChart3],
+  ["reportes", "Turnos e ingresos", BarChart3],
   ["config", "Configuración", Settings],
 ] as const;
 const startHour = 9;
@@ -230,7 +231,7 @@ export default function DashboardApp() {
   const [authChecked, setAuthChecked] = useState(false);
   const [view, setView] = useState("agenda");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [weekStart, setWeekStart] = useState("2026-10-05");
+  const [weekStart, setWeekStart] = useState(mondayOf());
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
@@ -688,7 +689,12 @@ export default function DashboardApp() {
             onSaved={loadData}
           />
         )}
-        {view === "reportes" && <ReportsView data={data} />}
+        {view === "reportes" && (
+          <IncomePanel
+            weekStart={weekStart}
+            onWeekChange={(value) => changeWeek(mondayForKey(value))}
+          />
+        )}
         {view === "config" && (
           <ConfigView
             user={user}
@@ -1759,6 +1765,7 @@ function EditReservationForm({
             Personal
           </a>
         </div>
+        <ReservationPayment reservation={reservation} onSaved={onSaved} />
         {showCopy && (
           <section className="copy-panel">
             <div className="copy-panel-title">
@@ -2333,7 +2340,7 @@ function PaymentsView({
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         ...body,
-        paidAt: new Date(String(body.paidAt)).toISOString(),
+        paidAt: new Date(`${String(body.paidAt)}:00-03:00`).toISOString(),
       }),
     });
     const result = (await response.json()) as MutationResult;
@@ -2450,7 +2457,9 @@ function PaymentsView({
                         <Input
                           name="period"
                           type="month"
-                          defaultValue="2026-10"
+                          defaultValue={localParts(
+                            new Date().toISOString(),
+                          ).date.slice(0, 7)}
                           required
                         />
                       </label>
@@ -2480,7 +2489,7 @@ function PaymentsView({
                     <Input
                       name="paidAt"
                       type="datetime-local"
-                      defaultValue="2026-10-04T12:00"
+                      defaultValue={`${localParts(new Date().toISOString()).date}T${localParts(new Date().toISOString()).time}`}
                       required
                     />
                   </label>
@@ -2714,61 +2723,6 @@ function StaffView({
   );
 }
 
-function ReportsView({ data }: { data: DashboardData | null }) {
-  return (
-    <>
-      <div className="metric-grid">
-        <Metric
-          label="Ingresos previstos"
-          value={money.format(data?.summary.expected ?? 0)}
-        />
-        <Metric
-          label="Ingresos cobrados"
-          value={money.format(data?.summary.collected ?? 0)}
-          tone="green"
-        />
-        <Metric
-          label="Saldos pendientes"
-          value={money.format(data?.summary.pending ?? 0)}
-          tone="amber"
-        />
-        <Metric
-          label="Ocupación estimada"
-          value={`${Math.min(100, Math.round(((data?.summary.reservedHours ?? 0) / (7 * 15 * 2)) * 100))}%`}
-        />
-      </div>
-      <section className="report-grid">
-        <article className="content-card">
-          <h2>Ingresos</h2>
-          <p>Exportá el detalle para continuar el análisis en Excel.</p>
-          <div className="download-stack">
-            <a className="button-link" href="/api/export?kind=payments">
-              <Download /> Cobros y abonos
-            </a>
-            <a
-              className="button-link secondary"
-              href="/api/export?kind=reservations"
-            >
-              <Download /> Reservas e importes
-            </a>
-          </div>
-        </article>
-        <article className="content-card">
-          <h2>Personal</h2>
-          <p>Incluye buffet, preparación y horas adicionales.</p>
-          <div className="download-stack">
-            <a className="button-link" href="/api/export?kind=staff">
-              <Download /> Horas de personal
-            </a>
-            <Button variant="outline" onClick={() => window.print()}>
-              <Printer /> Imprimir / guardar PDF
-            </Button>
-          </div>
-        </article>
-      </section>
-    </>
-  );
-}
 function ConfigView({
   user,
   onPasswordChanged,

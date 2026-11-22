@@ -93,7 +93,21 @@ export async function GET(request: Request) {
     .where(and(gte(workLogs.startsAt, from), lt(workLogs.startsAt, to)))
     .orderBy(asc(workLogs.startsAt));
   const paidByReservation = new Map<string, number>();
-  for (const payment of paymentRows)
+  const bookingPayments = bookingRows.length
+    ? await db
+        .select({
+          reservationId: payments.reservationId,
+          amount: payments.amount,
+        })
+        .from(payments)
+        .where(
+          inArray(
+            payments.reservationId,
+            bookingRows.map((booking) => booking.id),
+          ),
+        )
+    : [];
+  for (const payment of bookingPayments)
     if (payment.reservationId)
       paidByReservation.set(
         payment.reservationId,
@@ -167,7 +181,9 @@ export async function GET(request: Request) {
     summary: {
       expected,
       collected,
-      pending: Math.max(0, expected - collected),
+      pending: enriched
+        .filter((item) => item.status !== "cancelado")
+        .reduce((sum, item) => sum + item.balance, 0),
       discounts,
       reservedHours,
       staffHours,

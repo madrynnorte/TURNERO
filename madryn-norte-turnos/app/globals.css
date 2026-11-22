@@ -1490,6 +1490,71 @@ body .schedule-card[data-density="compact"] .booking .booking-people {
 .staff-selector {
   min-width: 0;
 }
+.weekly-summary {
+  margin-bottom: 16px;
+}
+.weekly-summary input[type="date"] {
+  width: 155px;
+}
+.summary-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  padding: 16px;
+  margin-top: 16px;
+  border: 1px solid #d5e1de;
+  border-radius: 10px;
+  background: #f7fbf9;
+  max-height: 420px;
+  overflow: auto;
+  user-select: text;
+}
+.income-panel {
+  display: grid;
+  gap: 16px;
+  font-size: 16px;
+}
+.income-panel .metric-grid {
+  margin-bottom: 16px;
+}
+.income-panel .metric-card small {
+  font-size: 12px;
+  color: #65776f;
+  margin-top: 8px;
+}
+.income-panel .heading-actions input[type="date"] {
+  width: 160px;
+}
+.buffet-week-form,
+.reservation-payment form {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid #cfe2d8;
+  border-radius: 12px;
+  background: #f4faf7;
+}
+.buffet-week-form p,
+.report-meta {
+  color: #5c7368;
+  font-size: 14px;
+  margin-top: 12px;
+}
+.income-panel label,
+.reservation-payment label {
+  font-size: 14px;
+}
+@media print {
+  .income-panel .heading-actions,
+  .buffet-week-form {
+    display: none !important;
+  }
+  .income-panel .summary-preview {
+    max-height: none;
+    overflow: visible;
+  }
+}
 body .schedule-card.mobile-week .schedule-grid {
   min-width: calc(44px + 7 * var(--day-width, 126px));
   grid-template-columns: 44px repeat(7, minmax(var(--day-width, 126px), 1fr));
