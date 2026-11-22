@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import { auditLog, staff, reservations, workLogs } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
@@ -62,6 +62,28 @@ export async function POST(request: Request) {
     notes: String(payload.notes ?? ""),
     createdBy: auth.user.id,
   };
+  if (!payload.reservationId) {
+    const [duplicate] = await db
+      .select({ id: workLogs.id })
+      .from(workLogs)
+      .where(
+        and(
+          isNull(workLogs.reservationId),
+          eq(workLogs.staffId, person.id),
+          eq(workLogs.startsAt, startsAt),
+          eq(workLogs.endsAt, endsAt),
+        ),
+      )
+      .limit(1);
+    if (duplicate)
+      return Response.json(
+        {
+          error:
+            "Estas horas adicionales ya están registradas para esta persona.",
+        },
+        { status: 409 },
+      );
+  }
   await getDb().insert(workLogs).values(row);
   await getDb()
     .insert(auditLog)

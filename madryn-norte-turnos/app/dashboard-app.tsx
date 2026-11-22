@@ -39,6 +39,7 @@ import {
 import { toast } from "sonner";
 import IncomePanel from "./income-panel";
 import ReservationPayment from "./reservation-payment";
+import { overlapHours } from "@/lib/work-hours";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -92,6 +93,7 @@ type Reservation = {
   version: number;
   createdByName: string;
   coverage: { id: string; name: string }[];
+  coverageHours: number;
 };
 type Payment = {
   id: string;
@@ -237,6 +239,8 @@ export default function DashboardApp() {
   const [query, setQuery] = useState("");
   const [courtFilter, setCourtFilter] = useState("all");
   const [staffFilter, setStaffFilter] = useState("all");
+  const [reservationCoverageFilter, setReservationCoverageFilter] =
+    useState("all");
   const [createOpen, setCreateOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [workOpen, setWorkOpen] = useState(false);
@@ -644,6 +648,35 @@ export default function DashboardApp() {
             Tu cuenta usa una contraseña temporal. Cambiala desde Configuración.
           </div>
         )}
+        {view === "agenda" &&
+          visualReservations.some(
+            (item) =>
+              item.status !== "cancelado" &&
+              item.bookingTypeId !== "type-block" &&
+              !item.coverage?.length,
+          ) && (
+            <section className="staffing-alert" role="status">
+              {
+                visualReservations.filter(
+                  (item) =>
+                    item.status !== "cancelado" &&
+                    item.bookingTypeId !== "type-block" &&
+                    !item.coverage?.length,
+                ).length
+              }{" "}
+              reservas sin personal asignado esta semana.
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setReservationCoverageFilter("missing");
+                  setView("reservas");
+                }}
+              >
+                Revisar reservas sin personal
+              </Button>
+            </section>
+          )}
         {view === "agenda" && (
           <AgendaView
             days={days}
@@ -672,7 +705,17 @@ export default function DashboardApp() {
             onCancelMove={() => setMoveTarget(null)}
           />
         )}
-        {view === "reservas" && <ReservationsView reservations={visible} />}
+        {view === "reservas" && (
+          <ReservationsView
+            reservations={visualReservations}
+            staff={data?.staff ?? []}
+            weekStart={weekStart}
+            onWeekChange={changeWeek}
+            onEdit={setEditing}
+            coverageFilter={reservationCoverageFilter}
+            setCoverageFilter={setReservationCoverageFilter}
+          />
+        )}
         {view === "cobros" && (
           <PaymentsView
             data={data}
@@ -687,6 +730,8 @@ export default function DashboardApp() {
             open={workOpen}
             setOpen={setWorkOpen}
             onSaved={loadData}
+            weekStart={weekStart}
+            onWeekChange={changeWeek}
           />
         )}
         {view === "reportes" && (
@@ -2257,17 +2302,219 @@ function ReservationCoverage({
   );
 }
 
-function ReservationsView({ reservations }: { reservations: Reservation[] }) {
+function ReservationsView({
+  reservations,
+  staff,
+  weekStart,
+  onWeekChange,
+  onEdit,
+  coverageFilter,
+  setCoverageFilter,
+}: {
+  reservations: Reservation[];
+  staff: { id: string; name: string; active: boolean }[];
+  weekStart: string;
+  onWeekChange: (value: string) => void;
+  onEdit: (reservation: Reservation) => void;
+  coverageFilter: string;
+  setCoverageFilter: (value: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [day, setDay] = useState("");
+  const [court, setCourt] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [person, setPerson] = useState("all");
+  const [type, setType] = useState("all");
+  const [payment, setPayment] = useState("all");
+  const activeDay = day && mondayForKey(day) === weekStart ? day : "";
+  const missing = reservations.filter(
+    (item) =>
+      item.status !== "cancelado" &&
+      item.bookingTypeId !== "type-block" &&
+      !item.coverage?.length,
+  ).length;
+  const filtered = reservations.filter(
+    (item) =>
+      (!search ||
+        `${item.clientName} ${item.phone} ${item.createdByName}`
+          .toLowerCase()
+          .includes(search.toLowerCase())) &&
+      (!activeDay || localParts(item.startsAt).date === activeDay) &&
+      (court === "all" || item.courtId === court) &&
+      (status === "all" || item.status === status) &&
+      (person === "all" ||
+        item.coverage?.some((entry) => entry.id === person)) &&
+      (type === "all" || item.bookingTypeId === type) &&
+      (payment === "all" ||
+        (payment === "pending" ? item.balance > 0 : item.balance === 0)) &&
+      (coverageFilter === "all" ||
+        (coverageFilter === "missing"
+          ? item.status !== "cancelado" &&
+            item.bookingTypeId !== "type-block" &&
+            !item.coverage?.length
+          : !!item.coverage?.length)),
+  );
   return (
     <section className="content-card">
       <div className="section-heading">
         <div>
           <h2>Reservas</h2>
-          <p>Vista ordenada de turnos, cobros y saldos.</p>
+          <p>
+            {filtered.length} de {reservations.length} reservas · {missing} sin
+            personal asignado
+          </p>
         </div>
         <a className="button-link" href="/api/export?kind=reservations">
           <Download /> Exportar Excel
         </a>
+      </div>
+      <div className="query-filters">
+        <Button
+          variant="outline"
+          onClick={() => onWeekChange(addDays(weekStart, -7))}
+        >
+          Semana anterior
+        </Button>
+        <label>
+          Semana
+          <Input
+            type="date"
+            value={weekStart}
+            onChange={(event) => {
+              if (event.target.value)
+                onWeekChange(mondayForKey(event.target.value));
+            }}
+          />
+        </label>
+        <Button
+          variant="outline"
+          onClick={() => onWeekChange(addDays(weekStart, 7))}
+        >
+          Semana siguiente
+        </Button>
+        <label>
+          Buscar
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Cliente, teléfono o quien cargó"
+          />
+        </label>
+        <label>
+          Día
+          <Input
+            type="date"
+            value={activeDay}
+            onChange={(event) => {
+              setDay(event.target.value);
+              if (event.target.value)
+                onWeekChange(mondayForKey(event.target.value));
+            }}
+          />
+        </label>
+        <label>
+          Cancha
+          <NativeSelect
+            value={court}
+            onChange={(event) => setCourt(event.target.value)}
+          >
+            <NativeSelectOption value="all">Ambas canchas</NativeSelectOption>
+            {courtOptions.map((item) => (
+              <NativeSelectOption key={item.id} value={item.id}>
+                {item.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </label>
+        <label>
+          Estado
+          <NativeSelect
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+          >
+            <NativeSelectOption value="all">Todos</NativeSelectOption>
+            <NativeSelectOption value="pendiente">Pendiente</NativeSelectOption>
+            <NativeSelectOption value="confirmado">
+              Confirmado
+            </NativeSelectOption>
+            <NativeSelectOption value="cancelado">Cancelado</NativeSelectOption>
+          </NativeSelect>
+        </label>
+        <label>
+          Cobertura
+          <NativeSelect
+            value={coverageFilter}
+            onChange={(event) => setCoverageFilter(event.target.value)}
+          >
+            <NativeSelectOption value="all">Todas</NativeSelectOption>
+            <NativeSelectOption value="missing">
+              Sin personal asignado
+            </NativeSelectOption>
+            <NativeSelectOption value="assigned">
+              Con personal asignado
+            </NativeSelectOption>
+          </NativeSelect>
+        </label>
+        <label>
+          Personal
+          <NativeSelect
+            value={person}
+            onChange={(event) => setPerson(event.target.value)}
+          >
+            <NativeSelectOption value="all">
+              Cualquier persona
+            </NativeSelectOption>
+            {staff.map((item) => (
+              <NativeSelectOption key={item.id} value={item.id}>
+                {item.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </label>
+        <label>
+          Actividad
+          <NativeSelect
+            value={type}
+            onChange={(event) => setType(event.target.value)}
+          >
+            <NativeSelectOption value="all">Todas</NativeSelectOption>
+            {typeOptions.map(([id, name]) => (
+              <NativeSelectOption key={id} value={id}>
+                {name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </label>
+        <label>
+          Cobro
+          <NativeSelect
+            value={payment}
+            onChange={(event) => setPayment(event.target.value)}
+          >
+            <NativeSelectOption value="all">Todos</NativeSelectOption>
+            <NativeSelectOption value="pending">
+              Con saldo pendiente
+            </NativeSelectOption>
+            <NativeSelectOption value="paid">
+              Sin saldo pendiente
+            </NativeSelectOption>
+          </NativeSelect>
+        </label>
+        <Button
+          variant="outline"
+          onClick={() => {
+            setSearch("");
+            setDay("");
+            setCourt("all");
+            setStatus("all");
+            setPerson("all");
+            setType("all");
+            setPayment("all");
+            setCoverageFilter("all");
+          }}
+        >
+          Limpiar filtros
+        </Button>
       </div>
       <Table>
         <TableHeader>
@@ -2277,19 +2524,32 @@ function ReservationsView({ reservations }: { reservations: Reservation[] }) {
             <TableHead>Cancha</TableHead>
             <TableHead>Estado</TableHead>
             <TableHead>Cargado por</TableHead>
+            <TableHead>Personal y horas</TableHead>
             <TableHead>Importe</TableHead>
             <TableHead>Saldo</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {reservations.map((item) => (
+          {!filtered.length && (
+            <TableRow>
+              <TableCell colSpan={8}>
+                No hay reservas con estos filtros.
+              </TableCell>
+            </TableRow>
+          )}
+          {filtered.map((item) => (
             <TableRow key={item.id}>
               <TableCell>
                 <span
                   className="color-dot"
                   style={{ background: item.color }}
                 />
-                <strong>{item.clientName}</strong>
+                <button
+                  className="reservation-link"
+                  onClick={() => onEdit(item)}
+                >
+                  {item.clientName}
+                </button>
                 <small>{item.bookingType}</small>
               </TableCell>
               <TableCell>{dateTime.format(new Date(item.startsAt))}</TableCell>
@@ -2300,6 +2560,25 @@ function ReservationsView({ reservations }: { reservations: Reservation[] }) {
                 </span>
               </TableCell>
               <TableCell>{item.createdByName}</TableCell>
+              <TableCell>
+                <span
+                  className={!item.coverage?.length ? "unassigned-badge" : ""}
+                >
+                  {item.coverage?.map((entry) => entry.name).join(", ") ||
+                    "Sin personal"}
+                </span>
+                <small>
+                  {(item.coverageHours ?? 0).toLocaleString("es-AR")} h
+                  registradas
+                </small>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onEdit(item)}
+                >
+                  Consultar / cargar horas
+                </Button>
+              </TableCell>
               <TableCell>
                 {item.paymentMode === "mensual"
                   ? "Abono"
@@ -2544,54 +2823,133 @@ function StaffView({
   open,
   setOpen,
   onSaved,
+  weekStart,
+  onWeekChange,
 }: {
   data: DashboardData | null;
   open: boolean;
   setOpen: (value: boolean) => void;
   onSaved: () => Promise<void>;
+  weekStart: string;
+  onWeekChange: (value: string) => void;
 }) {
+  const [person, setPerson] = useState("all");
+  const [day, setDay] = useState("");
+  const [origin, setOrigin] = useState("all");
+  const [additionalOnly, setAdditionalOnly] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [today] = useState(() => localParts(new Date().toISOString()).date);
+  const pickStaffDay = (value: string) => {
+    setDay(value);
+    if (value && mondayForKey(value) !== weekStart)
+      onWeekChange(mondayForKey(value));
+  };
+  const activeDay = day && mondayForKey(day) === weekStart ? day : "";
+  const from = Date.parse(`${activeDay || weekStart}T00:00:00-03:00`);
+  const to = Date.parse(
+    `${activeDay ? addDays(activeDay, 1) : addDays(weekStart, 7)}T00:00:00-03:00`,
+  );
+  const filtered = (data?.workLogs ?? []).filter(
+    (item) =>
+      (person === "all" || item.staffId === person) &&
+      (origin === "all" ||
+        (origin === "additional"
+          ? !item.reservationId
+          : !!item.reservationId)) &&
+      Date.parse(item.startsAt) < to &&
+      Date.parse(item.endsAt) > from,
+  );
+  const hoursFor = (item: WorkLog) =>
+    overlapHours(item.startsAt, item.endsAt, from, to);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy) return;
+    setBusy(true);
     const body = Object.fromEntries(
       new FormData(event.currentTarget).entries(),
     );
-    const response = await fetch("/api/work-logs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...body,
-        startsAt: new Date(String(body.startsAt)).toISOString(),
-        endsAt: new Date(String(body.endsAt)).toISOString(),
-      }),
-    });
-    const result = (await response.json()) as MutationResult;
-    if (!response.ok) toast.error(result.error);
-    else {
-      toast.success("Horas registradas");
-      setOpen(false);
-      await onSaved();
+    try {
+      const response = await fetch("/api/work-logs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...body,
+          startsAt: new Date(`${String(body.startsAt)}:00-03:00`).toISOString(),
+          endsAt: new Date(`${String(body.endsAt)}:00-03:00`).toISOString(),
+        }),
+      });
+      const result = (await response.json()) as MutationResult;
+      if (!response.ok) toast.error(result.error);
+      else {
+        toast.success("Horas registradas");
+        setOpen(false);
+        await onSaved();
+      }
+    } catch {
+      toast.error("No se pudieron guardar las horas. Revisá la conexión.");
+    } finally {
+      setBusy(false);
     }
   };
   return (
     <>
+      <div
+        className="personal-day-picker"
+        aria-label="Consultar personal por día"
+      >
+        <Button
+          variant={!activeDay ? "default" : "outline"}
+          aria-pressed={!activeDay}
+          onClick={() => setDay("")}
+        >
+          Toda la semana
+        </Button>
+        {Array.from({ length: 7 }, (_, index) => {
+          const date = addDays(weekStart, index);
+          const label = new Intl.DateTimeFormat("es-AR", {
+            weekday: "short",
+            day: "numeric",
+            month: "short",
+          }).format(new Date(`${date}T12:00:00Z`));
+          return (
+            <Button
+              key={date}
+              variant={activeDay === date ? "default" : "outline"}
+              aria-pressed={activeDay === date}
+              onClick={() => pickStaffDay(date)}
+            >
+              {label}
+            </Button>
+          );
+        })}
+      </div>
       <div className="metric-grid">
         <Metric
-          label="Horas cargadas"
-          value={`${data?.summary.staffHours ?? 0} h`}
+          label={
+            activeDay
+              ? "Horas del día seleccionado"
+              : "Horas de la semana filtradas"
+          }
+          value={`${filtered.reduce((sum, item) => sum + hoursFor(item), 0).toLocaleString("es-AR")} h`}
           tone="green"
         />
-        <Metric label="Personas activas" value="4" />
+        <Metric
+          label="Personas en esta consulta"
+          value={String(new Set(filtered.map((item) => item.staffId)).size)}
+        />
         <Metric
           label="Turnos con personal"
           value={String(
-            new Set(
-              data?.workLogs.map((item) => item.reservationId).filter(Boolean),
-            ).size,
+            new Set(filtered.map((item) => item.reservationId).filter(Boolean))
+              .size,
           )}
         />
         <Metric
-          label="Horas reservadas"
-          value={`${data?.summary.reservedHours ?? 0} h`}
+          label="Horas adicionales en la consulta"
+          value={`${filtered
+            .filter((item) => !item.reservationId)
+            .reduce((sum, item) => sum + hoursFor(item), 0)
+            .toLocaleString("es-AR")} h`}
         />
       </div>
       <section className="content-card">
@@ -2606,15 +2964,27 @@ function StaffView({
             <a className="button-link secondary" href="/api/export?kind=staff">
               <Download /> Exportar
             </a>
+            <Button
+              onClick={() => {
+                setAdditionalOnly(true);
+                setOpen(true);
+              }}
+            >
+              Agregar horas adicionales
+            </Button>
             <Dialog open={open} onOpenChange={setOpen}>
               <DialogTrigger asChild>
-                <Button>
+                <Button onClick={() => setAdditionalOnly(false)}>
                   <Plus /> Cargar horas
                 </Button>
               </DialogTrigger>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Cargar horas trabajadas</DialogTitle>
+                  <DialogTitle>
+                    {additionalOnly
+                      ? "Horas adicionales fuera de las reservas"
+                      : "Cargar horas trabajadas"}
+                  </DialogTitle>
                   <DialogDescription>
                     La duración se calcula con la entrada y salida reales.
                   </DialogDescription>
@@ -2651,7 +3021,7 @@ function StaffView({
                     <Input
                       name="startsAt"
                       type="datetime-local"
-                      defaultValue="2026-10-09T18:30"
+                      defaultValue={`${activeDay || today}T09:00`}
                       required
                     />
                   </label>
@@ -2660,32 +3030,118 @@ function StaffView({
                     <Input
                       name="endsAt"
                       type="datetime-local"
-                      defaultValue="2026-10-09T22:30"
+                      defaultValue={`${activeDay || today}T10:00`}
                       required
                     />
                   </label>
-                  <label className="span-2">
-                    Reserva opcional
-                    <NativeSelect name="reservationId" className="w-full">
-                      <NativeSelectOption value="">
-                        Sin reserva asociada
-                      </NativeSelectOption>
-                      {data?.reservations.map((item) => (
-                        <NativeSelectOption key={item.id} value={item.id}>
-                          {item.clientName}
+                  {additionalOnly ? (
+                    <input type="hidden" name="reservationId" value="" />
+                  ) : (
+                    <label className="span-2">
+                      Reserva opcional
+                      <NativeSelect name="reservationId" className="w-full">
+                        <NativeSelectOption value="">
+                          Sin reserva asociada
                         </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </label>
+                        {data?.reservations.map((item) => (
+                          <NativeSelectOption key={item.id} value={item.id}>
+                            {item.clientName}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                  )}
                   <label className="span-2">
                     Observaciones
                     <Input name="notes" />
                   </label>
-                  <Button className="span-2">Guardar horas</Button>
+                  <Button className="span-2" disabled={busy}>
+                    {busy ? "Guardando…" : "Guardar horas"}
+                  </Button>
                 </form>
               </DialogContent>
             </Dialog>
           </div>
+        </div>
+        <div className="query-filters">
+          <Button
+            variant="outline"
+            onClick={() => onWeekChange(addDays(weekStart, -7))}
+          >
+            Semana anterior
+          </Button>
+          <label>
+            Semana
+            <Input
+              type="date"
+              value={weekStart}
+              onChange={(event) => {
+                if (event.target.value)
+                  onWeekChange(mondayForKey(event.target.value));
+              }}
+            />
+          </label>
+          <Button
+            variant="outline"
+            onClick={() => onWeekChange(addDays(weekStart, 7))}
+          >
+            Semana siguiente
+          </Button>
+          <label>
+            Día del personal
+            <Input
+              type="date"
+              value={activeDay}
+              onBlur={(event) => pickStaffDay(event.currentTarget.value)}
+              onInput={(event) => pickStaffDay(event.currentTarget.value)}
+              onChange={(event) => {
+                pickStaffDay(event.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Persona
+            <NativeSelect
+              value={person}
+              onChange={(event) => setPerson(event.target.value)}
+            >
+              <NativeSelectOption value="all">
+                Todo el personal
+              </NativeSelectOption>
+              {(data?.staff ?? []).map((item) => (
+                <NativeSelectOption key={item.id} value={item.id}>
+                  {item.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+          <label>
+            Origen de las horas
+            <NativeSelect
+              value={origin}
+              onChange={(event) => setOrigin(event.target.value)}
+            >
+              <NativeSelectOption value="all">
+                Reservas y adicionales
+              </NativeSelectOption>
+              <NativeSelectOption value="reservation">
+                Vinculadas a reservas
+              </NativeSelectOption>
+              <NativeSelectOption value="additional">
+                Solo adicionales
+              </NativeSelectOption>
+            </NativeSelect>
+          </label>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setDay("");
+              setPerson("all");
+              setOrigin("all");
+            }}
+          >
+            Ver toda la semana
+          </Button>
         </div>
         <Table>
           <TableHeader>
@@ -2695,10 +3151,18 @@ function StaffView({
               <TableHead>Salida</TableHead>
               <TableHead>Horas</TableHead>
               <TableHead>Función</TableHead>
+              <TableHead>Reserva / adicional</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {data?.workLogs.map((item) => (
+            {!filtered.length && (
+              <TableRow>
+                <TableCell colSpan={6}>
+                  Sin horas registradas para esta consulta.
+                </TableCell>
+              </TableRow>
+            )}
+            {filtered.map((item) => (
               <TableRow key={item.id}>
                 <TableCell>
                   <strong>{item.staffName}</strong>
@@ -2708,12 +3172,19 @@ function StaffView({
                 </TableCell>
                 <TableCell>{dateTime.format(new Date(item.endsAt))}</TableCell>
                 <TableCell>
-                  {(
-                    (Date.parse(item.endsAt) - Date.parse(item.startsAt)) /
-                    3600000
-                  ).toFixed(1)}
+                  {hoursFor(item).toLocaleString("es-AR", {
+                    maximumFractionDigits: 2,
+                  })}
                 </TableCell>
                 <TableCell>{item.functionName}</TableCell>
+                <TableCell>
+                  {item.reservationId
+                    ? (data?.reservations.find(
+                        (booking) => booking.id === item.reservationId,
+                      )?.clientName ?? "Reserva vinculada")
+                    : "Horas adicionales"}
+                  <small>{item.notes}</small>
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

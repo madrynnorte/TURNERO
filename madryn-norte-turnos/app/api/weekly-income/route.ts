@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import {
   auditLog,
   buffetWeekly,
+  buffetSales,
   courts,
   payments,
   reservations,
@@ -96,6 +97,32 @@ export async function GET(request: Request) {
   const turnIncome =
     Math.round(received.reduce((sum, item) => sum + item.amount, 0) * 100) /
     100;
+  const sales = await db
+    .select({
+      id: buffetSales.id,
+      weekStart: buffetSales.weekStart,
+      amount: buffetSales.amount,
+      soldOn: buffetSales.soldOn,
+      notes: buffetSales.notes,
+      version: buffetSales.version,
+      updatedAt: buffetSales.updatedAt,
+      updatedByName: users.displayName,
+    })
+    .from(buffetSales)
+    .innerJoin(users, eq(users.id, buffetSales.updatedBy))
+    .where(
+      and(
+        eq(buffetSales.weekStart, range.weekStart),
+        eq(buffetSales.voided, false),
+      ),
+    )
+    .orderBy(asc(buffetSales.updatedAt));
+  const buffetTotal =
+    Math.round(
+      ((buffet?.amount ?? 0) +
+        sales.reduce((sum, item) => sum + item.amount, 0)) *
+        100,
+    ) / 100;
   const subscriptionIncome = received
     .filter((item) => item.seriesId && !item.reservationId)
     .reduce((sum, item) => sum + item.amount, 0);
@@ -114,8 +141,21 @@ export async function GET(request: Request) {
     subscriptionIncome,
     methods,
     paymentCount: received.length,
-    buffet: buffet ?? null,
-    totalIncome: Math.round((turnIncome + (buffet?.amount ?? 0)) * 100) / 100,
+    buffet:
+      buffet || sales.length
+        ? {
+            ...(buffet ?? {
+              notes: "",
+              version: 0,
+              updatedAt: sales[sales.length - 1].updatedAt,
+              updatedByName: sales[sales.length - 1].updatedByName,
+            }),
+            amount: buffetTotal,
+          }
+        : null,
+    buffetLegacy: buffet ?? null,
+    buffetSales: sales,
+    totalIncome: Math.round((turnIncome + buffetTotal) * 100) / 100,
   });
 }
 
@@ -183,16 +223,14 @@ export async function POST(request: Request) {
       },
       { status: 409 },
     );
-  await db
-    .insert(auditLog)
-    .values({
-      id: crypto.randomUUID(),
-      entityType: "buffet_weekly",
-      entityId: range.weekStart,
-      action: version ? "update" : "create",
-      beforeJson: JSON.stringify(before ?? null),
-      afterJson: JSON.stringify(saved[0]),
-      userId: auth.user.id,
-    });
+  await db.insert(auditLog).values({
+    id: crypto.randomUUID(),
+    entityType: "buffet_weekly",
+    entityId: range.weekStart,
+    action: version ? "update" : "create",
+    beforeJson: JSON.stringify(before ?? null),
+    afterJson: JSON.stringify(saved[0]),
+    userId: auth.user.id,
+  });
   return Response.json({ buffet: saved[0] });
 }

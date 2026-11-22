@@ -233,3 +233,24 @@ export const buffetWeekly = sqliteTable("buffet_weekly", {
     .references(() => users.id),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const buffetSales = sqliteTable(
+  "buffet_sales",
+  {
+    id: text("id").primaryKey(),
+    weekStart: text("week_start").notNull(),
+    amount: real("amount").notNull(),
+    soldOn: text("sold_on"),
+    notes: text("notes").notNull().default(""),
+    version: integer("version").notNull().default(1),
+    voided: integer("voided", { mode: "boolean" }).notNull().default(false),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    updatedBy: text("updated_by")
+      .notNull()
+      .references(() => users.id),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_buffet_sales_week").on(table.weekStart, table.voided)],
+);

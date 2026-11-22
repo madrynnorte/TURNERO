@@ -1545,6 +1545,86 @@ body .schedule-card[data-density="compact"] .booking .booking-people {
 .reservation-payment label {
   font-size: 14px;
 }
+.buffet-entries {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.personal-day-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.buffet-entries article {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  border: 1px solid #dce7e4;
+  border-radius: 10px;
+  padding: 12px;
+}
+.buffet-entries article > span {
+  flex: 1 1 180px;
+  font-size: 14px;
+  color: #536b60;
+}
+.query-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.query-filters label {
+  display: grid;
+  gap: 5px;
+  font-size: 14px;
+  min-width: 150px;
+  max-width: 230px;
+}
+.query-filters input,
+.query-filters select {
+  width: 100%;
+}
+.staffing-alert {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid #ebd391;
+  background: #fff8e4;
+  border-radius: 10px;
+  color: #6a501b;
+  font-size: 14px;
+}
+.unassigned-badge {
+  display: inline-block;
+  background: #fff0d0;
+  color: #765313;
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+.reservation-link {
+  text-align: left;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: #155e48;
+  cursor: pointer;
+}
+@media (max-width: 620px) {
+  .query-filters label {
+    flex: 1 1 140px;
+    max-width: none;
+  }
+  .query-filters > button {
+    flex: 1 1 140px;
+  }
+}
 @media print {
   .income-panel .heading-actions,
   .buffet-week-form {

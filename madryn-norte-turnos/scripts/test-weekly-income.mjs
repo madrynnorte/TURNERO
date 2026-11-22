@@ -5,6 +5,7 @@ import { globSync } from "node:fs";
 import { randomUUID, randomBytes, pbkdf2Sync } from "node:crypto";
 import { weekRange } from "../lib/report-week.ts";
 import { operatingSummary } from "../lib/operating-summary.ts";
+import { overlapHours } from "../lib/work-hours.ts";
 
 assert.equal(weekRange("2026-11-22").weekStart, "2026-11-16");
 assert.equal(weekRange("2026-11-22").from, "2026-11-16T03:00:00.000Z");
@@ -134,6 +135,99 @@ try {
   assert.equal(result.turnIncome, 75000);
   assert.equal(result.totalIncome, 195000);
   assert.equal(result.summary.pending, 5000);
+  const sale = {
+    id: randomUUID(),
+    week,
+    amount: 10000,
+    notes: "Acumulado libre",
+    version: 0,
+  };
+  assert.equal((await post("/api/buffet-sales", sale)).status, 201);
+  assert.equal((await post("/api/buffet-sales", sale)).status, 200);
+  result = await report();
+  assert.equal(result.buffet.amount, 130000);
+  assert.equal(result.totalIncome, 205000);
+  assert.equal(result.buffetSales.length, 1);
+  const patchSale = async (body) =>
+    fetch(base + "/api/buffet-sales", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify(body),
+    });
+  assert.equal(
+    (await patchSale({ ...sale, amount: 12000, version: 1 })).status,
+    200,
+  );
+  assert.equal(
+    (await patchSale({ ...sale, amount: 13000, version: 1 })).status,
+    409,
+  );
+  result = await report();
+  assert.equal(result.buffet.amount, 132000);
+  assert.equal(
+    (await patchSale({ ...sale, amount: 12000, version: 2, voided: true }))
+      .status,
+    200,
+  );
+  result = await report();
+  assert.equal(result.buffet.amount, 120000);
+  assert.equal(result.buffetSales.length, 0);
+  assert.equal(
+    (
+      await post("/api/buffet-sales", {
+        ...sale,
+        id: randomUUID(),
+        soldOn: "2040-02-01",
+      })
+    ).status,
+    400,
+  );
+  const cover = {
+    reservationId: `${id}-turn`,
+    staffId: "staff-juan",
+    startsAt: "2040-01-03T23:00:00.000Z",
+    endsAt: "2040-01-04T04:00:00.000Z",
+    functionName: "Cobertura de prueba",
+  };
+  assert.equal((await post("/api/work-logs", cover)).status, 201);
+  const extra = {
+    staffId: "staff-juan",
+    startsAt: "2040-01-05T15:00:00.000Z",
+    endsAt: "2040-01-05T17:00:00.000Z",
+    functionName: "Adicional de prueba",
+  };
+  assert.equal((await post("/api/work-logs", extra)).status, 201);
+  assert.equal((await post("/api/work-logs", extra)).status, 409);
+  const dashboardResponse = await fetch(
+    `${base}/api/dashboard?from=2040-01-02T03:00:00.000Z&to=2040-01-09T03:00:00.000Z`,
+    { headers: { cookie } },
+  );
+  assert.equal(dashboardResponse.status, 200);
+  const dashboard = await dashboardResponse.json();
+  assert.equal(
+    dashboard.reservations.find((item) => item.id === `${id}-turn`)
+      .coverageHours,
+    5,
+  );
+  assert.equal(dashboard.summary.staffHours, 7);
+  assert.equal(
+    overlapHours(
+      cover.startsAt,
+      cover.endsAt,
+      Date.parse("2040-01-03T03:00:00Z"),
+      Date.parse("2040-01-04T03:00:00Z"),
+    ),
+    4,
+  );
+  assert.equal(
+    overlapHours(
+      cover.startsAt,
+      cover.endsAt,
+      Date.parse("2040-01-04T03:00:00Z"),
+      Date.parse("2040-01-05T03:00:00Z"),
+    ),
+    1,
+  );
   db.prepare("UPDATE users SET role='consulta' WHERE id=?").run(id);
   assert.equal(
     (await post("/api/weekly-income", { week, amount: 0, version: 2 })).status,
@@ -145,6 +239,8 @@ try {
 } finally {
   db.prepare("DELETE FROM audit_log WHERE user_id=?").run(id);
   db.prepare("DELETE FROM payments WHERE created_by=?").run(id);
+  db.prepare("DELETE FROM buffet_sales WHERE created_by=?").run(id);
+  db.prepare("DELETE FROM work_logs WHERE created_by=?").run(id);
   db.prepare("DELETE FROM buffet_weekly WHERE updated_by=?").run(id);
   db.prepare("DELETE FROM reservations WHERE created_by=?").run(id);
   db.prepare("DELETE FROM sessions WHERE user_id=?").run(id);

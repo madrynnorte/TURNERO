@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   bookingTypes,
@@ -90,7 +90,7 @@ export async function GET(request: Request) {
     })
     .from(workLogs)
     .innerJoin(staff, eq(staff.id, workLogs.staffId))
-    .where(and(gte(workLogs.startsAt, from), lt(workLogs.startsAt, to)))
+    .where(and(gt(workLogs.endsAt, from), lt(workLogs.startsAt, to)))
     .orderBy(asc(workLogs.startsAt));
   const paidByReservation = new Map<string, number>();
   const bookingPayments = bookingRows.length
@@ -119,6 +119,8 @@ export async function GET(request: Request) {
           reservationId: workLogs.reservationId,
           staffId: staff.id,
           staffName: staff.name,
+          startsAt: workLogs.startsAt,
+          endsAt: workLogs.endsAt,
         })
         .from(workLogs)
         .innerJoin(staff, eq(staff.id, workLogs.staffId))
@@ -146,6 +148,13 @@ export async function GET(request: Request) {
       ).values(),
     ),
     paid: paidByReservation.get(booking.id) ?? 0,
+    coverageHours: coverageRows
+      .filter((item) => item.reservationId === booking.id)
+      .reduce(
+        (sum, item) =>
+          sum + (Date.parse(item.endsAt) - Date.parse(item.startsAt)) / 3600000,
+        0,
+      ),
     balance: Math.max(
       0,
       booking.finalPrice - (paidByReservation.get(booking.id) ?? 0),
@@ -168,7 +177,13 @@ export async function GET(request: Request) {
     );
   const staffHours = workRows.reduce(
     (sum, item) =>
-      sum + (Date.parse(item.endsAt) - Date.parse(item.startsAt)) / 3600000,
+      sum +
+      Math.max(
+        0,
+        Math.min(Date.parse(item.endsAt), Date.parse(to)) -
+          Math.max(Date.parse(item.startsAt), Date.parse(from)),
+      ) /
+        3600000,
     0,
   );
   return Response.json({

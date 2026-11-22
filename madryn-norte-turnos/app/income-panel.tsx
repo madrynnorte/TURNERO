@@ -6,6 +6,17 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+type BuffetSale = {
+  id: string;
+  weekStart: string;
+  amount: number;
+  soldOn: string | null;
+  notes: string;
+  version: number;
+  updatedAt: string;
+  updatedByName: string;
+};
+
 type WeekIncome = {
   weekStart: string;
   summary: {
@@ -20,6 +31,14 @@ type WeekIncome = {
   paymentCount: number;
   totalIncome: number;
   methods: Record<string, number>;
+  buffetSales: BuffetSale[];
+  buffetLegacy: null | {
+    amount: number;
+    notes: string;
+    version: number;
+    updatedAt: string;
+    updatedByName: string;
+  };
   buffet: null | {
     amount: number;
     notes: string;
@@ -58,6 +77,9 @@ export default function IncomePanel({
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [sale, setSale] = useState<BuffetSale | null>(null);
+  const [entryId, setEntryId] = useState("");
+  const [legacyEditing, setLegacyEditing] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
@@ -113,33 +135,70 @@ export default function IncomePanel({
     const form = new FormData(event.currentTarget);
     const amount = Number(form.get("amount"));
     if (
-      current.buffet &&
+      (sale || legacyEditing) &&
       !window.confirm(
-        `¿Reemplazar el total del buffet de esta semana por ${money.format(amount)}?`,
+        `¿Corregir este ingreso del buffet a ${money.format(amount)}?`,
       )
     )
       return;
     setBusy(true);
     try {
-      const response = await fetch("/api/weekly-income", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          week: weekStart,
-          amount,
-          notes: form.get("notes"),
-          version: current.buffet?.version ?? 0,
-        }),
-      });
+      const response = await fetch(
+        legacyEditing ? "/api/weekly-income" : "/api/buffet-sales",
+        {
+          method: sale ? "PATCH" : "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            week: weekStart,
+            amount,
+            notes: form.get("notes"),
+            version: legacyEditing
+              ? (current.buffetLegacy?.version ?? 0)
+              : (sale?.version ?? 0),
+            id: sale?.id ?? entryId,
+            soldOn: form.get("soldOn") || null,
+          }),
+        },
+      );
       const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(result.error);
-      toast.success("Total semanal del buffet guardado");
+      toast.success("Ingreso de buffet guardado");
       setEditing(false);
       setReload((value) => value + 1);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "No se pudo guardar",
       );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = () => {
+    setSale(null);
+    setLegacyEditing(false);
+    setEntryId(crypto.randomUUID());
+    setEditing(true);
+  };
+  const voidSale = async (entry: BuffetSale) => {
+    if (
+      !window.confirm(
+        `¿Anular el ingreso de ${money.format(entry.amount)}? Se conservará en el historial.`,
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const response = await fetch("/api/buffet-sales", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...entry, week: weekStart, voided: true }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(result.error);
+      toast.success("Ingreso anulado");
+      setReload((value) => value + 1);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo anular");
     } finally {
       setBusy(false);
     }
@@ -213,7 +272,7 @@ export default function IncomePanel({
                   : "Sin cargar"
                 : "—"}
             </strong>
-            <small>Un total por semana</small>
+            <small>Suma de los ingresos cargados para la semana</small>
           </article>
           <article className="metric-card metric-green">
             <span>
@@ -227,10 +286,8 @@ export default function IncomePanel({
         </div>
         {ready && (
           <div className="heading-actions">
-            <Button onClick={() => setEditing(!editing)}>
-              {current.buffet
-                ? "Corregir total del buffet"
-                : "Cargar total del buffet"}
+            <Button onClick={add} disabled={busy}>
+              Agregar ingreso de buffet
             </Button>
             <Button variant="outline" onClick={() => void copy(incomeText)}>
               <Copy /> Copiar ingresos para WhatsApp
@@ -243,13 +300,17 @@ export default function IncomePanel({
         {editing && ready && (
           <form className="form-grid buffet-week-form" onSubmit={save}>
             <label>
-              Total del buffet de toda la semana
+              Importe vendido o acumulado
               <Input
                 name="amount"
                 type="number"
                 min="0"
                 step="0.01"
-                defaultValue={current.buffet?.amount ?? ""}
+                key={sale?.id ?? (legacyEditing ? "legacy" : entryId)}
+                defaultValue={
+                  sale?.amount ??
+                  (legacyEditing ? current.buffetLegacy?.amount : "")
+                }
                 inputMode="decimal"
                 required
                 autoFocus
@@ -259,17 +320,37 @@ export default function IncomePanel({
               Observación opcional
               <Input
                 name="notes"
-                defaultValue={current.buffet?.notes ?? ""}
+                key={sale?.id ?? (legacyEditing ? "legacy" : entryId)}
+                defaultValue={
+                  sale?.notes ??
+                  (legacyEditing ? current.buffetLegacy?.notes : "")
+                }
                 maxLength={500}
               />
             </label>
+            {!legacyEditing && (
+              <label>
+                Fecha opcional
+                <Input
+                  type="date"
+                  name="soldOn"
+                  defaultValue={sale?.soldOn ?? ""}
+                  key={sale?.id ?? entryId}
+                  min={weekStart}
+                  max={addDays(weekStart, 6)}
+                />
+              </label>
+            )}
             <p className="span-2">
-              Este importe reemplaza el total de la semana. No se suma otra vez
-              al anterior.
+              Podés cargar una venta suelta, varias ventas juntas o el total
+              acumulado. La fecha es opcional.{" "}
+              {sale || legacyEditing
+                ? "Esta corrección reemplaza este registro."
+                : "El importe se sumará a la semana seleccionada; cargá solo lo que no registraste todavía."}
             </p>
             <div className="heading-actions span-2">
               <Button type="submit" disabled={busy}>
-                {busy ? "Guardando…" : "Guardar total semanal"}
+                {busy ? "Guardando…" : "Guardar ingreso"}
               </Button>
               <Button
                 type="button"
@@ -282,11 +363,62 @@ export default function IncomePanel({
             </div>
           </form>
         )}
-        {current?.buffet && (
-          <p className="report-meta">
-            Buffet actualizado por {current.buffet.updatedByName}.
-            {current.buffet.notes ? ` ${current.buffet.notes}` : ""}
-          </p>
+        {ready && (
+          <div className="buffet-entries">
+            {current.buffetLegacy && (
+              <article>
+                <strong>{money.format(current.buffetLegacy.amount)}</strong>
+                <span>
+                  Total semanal cargado anteriormente ·{" "}
+                  {current.buffetLegacy.updatedByName}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setSale(null);
+                    setLegacyEditing(true);
+                    setEditing(true);
+                  }}
+                >
+                  Corregir registro anterior
+                </Button>
+              </article>
+            )}
+            {current.buffetSales.map((entry) => (
+              <article key={entry.id}>
+                <strong>{money.format(entry.amount)}</strong>
+                <span>
+                  {entry.soldOn
+                    ? displayDate(entry.soldOn)
+                    : "Acumulado de la semana"}{" "}
+                  · {entry.notes || "Venta de buffet"} · cargó{" "}
+                  {entry.updatedByName}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setSale(entry);
+                    setLegacyEditing(false);
+                    setEditing(true);
+                  }}
+                >
+                  Corregir
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void voidSale(entry)}
+                >
+                  Anular
+                </Button>
+              </article>
+            ))}
+          </div>
         )}
         {ready && <pre className="summary-preview">{incomeText}</pre>}
       </section>
