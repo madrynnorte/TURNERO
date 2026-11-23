@@ -5,8 +5,11 @@ import {
   bookingTypes,
   reservationSlots,
   reservations,
+  workLogs,
+  payments,
 } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
+import { prepareCoverage } from "@/lib/reservation-coverage";
 
 function buildSlots(start: string, end: string) {
   const startMs = Date.parse(start);
@@ -102,6 +105,40 @@ export async function POST(request: Request) {
       });
   }
 
+  let coverage;
+  try {
+    coverage = await prepareCoverage(
+      db,
+      payload.coverage,
+      null,
+      startsAt,
+      endsAt,
+      auth.user.id,
+    );
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Personal inválido." },
+      { status: 400 },
+    );
+  }
+  const depositAmount = Number(payload.depositAmount || 0);
+  const depositRecipient = String(payload.depositRecipient || "");
+  const depositMethod = String(payload.depositMethod || "efectivo");
+  if (
+    !Number.isFinite(depositAmount) ||
+    depositAmount < 0 ||
+    depositAmount > 1e10 ||
+    (depositAmount > 0 &&
+      (paymentMode !== "por_encuentro" ||
+        status === "cancelado" ||
+        !["madryn_norte", "buffet_madryn_norte"].includes(depositRecipient) ||
+        !["efectivo", "transferencia", "mercado_pago"].includes(depositMethod)))
+  ) {
+    return Response.json(
+      { error: "Revisá importe, destino y medio de la seña." },
+      { status: 400 },
+    );
+  }
   const created = [];
   const skipped: string[] = [];
   for (const occurrence of occurrences) {
@@ -146,24 +183,65 @@ export async function POST(request: Request) {
       createdBy: auth.user.id,
     };
     try {
-      await db.insert(reservations).values(row);
-      if (status !== "cancelado")
-        await db.insert(reservationSlots).values(
-          occurrence.slots.map((slotAt) => ({
-            id: crypto.randomUUID(),
-            reservationId: id,
-            courtId,
-            slotAt,
-          })),
-        );
-      await db.insert(auditLog).values({
+      const coverageRows = coverage.map((entry) => ({
+        ...entry,
         id: crypto.randomUUID(),
-        entityType: "reservation",
-        entityId: id,
-        action: repeatWeekly ? "create-series" : "create",
-        afterJson: JSON.stringify(row),
-        userId: auth.user.id,
-      });
+        reservationId: id,
+        startsAt: new Date(
+          Date.parse(entry.startsAt) +
+            Date.parse(occurrence.startsAt) -
+            Date.parse(startsAt),
+        ).toISOString(),
+        endsAt: new Date(
+          Date.parse(entry.endsAt) +
+            Date.parse(occurrence.startsAt) -
+            Date.parse(startsAt),
+        ).toISOString(),
+      }));
+      await db.batch([
+        db.insert(reservations).values(row),
+        ...(status !== "cancelado"
+          ? [
+              db
+                .insert(reservationSlots)
+                .values(
+                  occurrence.slots.map((slotAt) => ({
+                    id: crypto.randomUUID(),
+                    reservationId: id,
+                    courtId,
+                    slotAt,
+                  })),
+                ),
+            ]
+          : []),
+        ...coverageRows.map((entry) => db.insert(workLogs).values(entry)),
+        ...(depositAmount > 0 && created.length === 0
+          ? [
+              db
+                .insert(payments)
+                .values({
+                  id: crypto.randomUUID(),
+                  reservationId: id,
+                  amount: Math.round(depositAmount * 100) / 100,
+                  method: depositMethod,
+                  recipient: depositRecipient,
+                  paymentKind: "seña",
+                  paidAt: new Date().toISOString(),
+                  createdBy: auth.user.id,
+                }),
+            ]
+          : []),
+        db
+          .insert(auditLog)
+          .values({
+            id: crypto.randomUUID(),
+            entityType: "reservation",
+            entityId: id,
+            action: repeatWeekly ? "create-series" : "create",
+            afterJson: JSON.stringify({ ...row, coverage: coverageRows }),
+            userId: auth.user.id,
+          }),
+      ]);
       created.push(row);
     } catch {
       await db

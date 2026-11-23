@@ -3,6 +3,16 @@ import { getDb } from "@/db";
 import { auditLog, staff } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
 
+export async function GET() {
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const people = await getDb()
+    .select({ id: staff.id, name: staff.name })
+    .from(staff)
+    .where(eq(staff.active, true));
+  return Response.json({ staff: people });
+}
+
 export async function POST(request: Request) {
   const auth = await requireApiUser(["administrador", "encargado"]);
   if ("error" in auth) return auth.error;
@@ -32,15 +42,13 @@ export async function POST(request: Request) {
   }
   const person = { id: `staff-${crypto.randomUUID()}`, name, active: true };
   await db.insert(staff).values(person);
-  await db
-    .insert(auditLog)
-    .values({
-      id: crypto.randomUUID(),
-      entityType: "staff",
-      entityId: person.id,
-      action: "create",
-      afterJson: JSON.stringify(person),
-      userId: auth.user.id,
-    });
+  await db.insert(auditLog).values({
+    id: crypto.randomUUID(),
+    entityType: "staff",
+    entityId: person.id,
+    action: "create",
+    afterJson: JSON.stringify(person),
+    userId: auth.user.id,
+  });
   return Response.json({ person }, { status: 201 });
 }

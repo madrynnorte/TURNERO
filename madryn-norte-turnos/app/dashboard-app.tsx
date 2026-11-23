@@ -39,7 +39,9 @@ import {
 import { toast } from "sonner";
 import IncomePanel from "./income-panel";
 import ReservationPayment from "./reservation-payment";
-import { overlapHours } from "@/lib/work-hours";
+import CoverageFields, { resolveCoverage } from "./coverage-fields";
+import { downloadReport } from "@/lib/download-report";
+import { overlapHours, creditedHours, totalStaffHours } from "@/lib/work-hours";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -94,12 +96,16 @@ type Reservation = {
   createdByName: string;
   coverage: { id: string; name: string }[];
   coverageHours: number;
+  depositPaid: number;
 };
 type Payment = {
   id: string;
   reservationId?: string | null;
   seriesId?: string | null;
   period?: string | null;
+  monthlyLabel?: string | null;
+  recipient?: string | null;
+  paymentKind: string;
   amount: number;
   method: string;
   paidAt: string;
@@ -150,12 +156,13 @@ const courtOptions = [
   { id: "court-multi", name: "Cancha multideporte (fútbol 5)", price: 25000 },
 ];
 const typeOptions = [
-  ["type-rental", "Turno no recurrente", "#F8E7A1"],
+  ["type-rental", "Turno", "#F8E7A1"],
   ["type-fixed", "Turno fijo", "#BFD7F2"],
+  ["type-monthly", "Mensual", "#BFD7F2"],
   ["type-birthday", "Cumpleañito", "#F6C4D8"],
   ["type-tournament", "Torneo Madryn Norte", "#A8D5A2"],
   ["type-tournament-external", "Torneo ajeno", "#BFE7F4"],
-  ["type-training", "Club / escuela Madryn Norte", "#CBE8C8"],
+  ["type-training", "Actividad MN", "#CBE8C8"],
   ["type-event", "Evento especial", "#DDD0F2"],
   ["type-block", "Horario bloqueado", "#F4B7B2"],
   ["type-other", "Otro", "#F7D7B5"],
@@ -186,6 +193,7 @@ const dateTime = new Intl.DateTimeFormat("es-AR", {
   month: "2-digit",
   hour: "2-digit",
   minute: "2-digit",
+  hour12: false,
 });
 
 function dateKey(date: Date) {
@@ -1258,6 +1266,15 @@ function AgendaView({
                     const parts = localParts(item.startsAt);
                     const [hour, minute] = parts.time.split(":").map(Number);
                     const start = (hour - startHour) * 2 + minute / 30;
+                    const shared = reservations.some(
+                      (other) =>
+                        other.id !== item.id &&
+                        other.courtId !== item.courtId &&
+                        other.status !== "cancelado" &&
+                        item.status !== "cancelado" &&
+                        Date.parse(other.startsAt) < Date.parse(item.endsAt) &&
+                        Date.parse(other.endsAt) > Date.parse(item.startsAt),
+                    );
                     const span =
                       (Date.parse(item.endsAt) - Date.parse(item.startsAt)) /
                       1800000;
@@ -1281,6 +1298,14 @@ function AgendaView({
                           top: `calc(${start} * var(--slot-height) + 5px)`,
                           height: `calc(${span} * var(--slot-height) - 9px)`,
                           background: item.color,
+                          left:
+                            shared && item.courtId !== "court-main"
+                              ? "51%"
+                              : "4px",
+                          right:
+                            shared && item.courtId === "court-main"
+                              ? "51%"
+                              : "4px",
                           zIndex: item.courtId === "court-main" ? 5 : 4,
                         }}
                       >
@@ -1299,7 +1324,10 @@ function AgendaView({
                         >
                           <Move />
                         </span>
-                        <strong>{item.clientName}</strong>
+                        <strong>
+                          {item.clientName}
+                          {item.depositPaid > 0 ? " · Señado" : ""}
+                        </strong>
                         <small className="booking-people">
                           Cargó: {item.createdByName}
                         </small>
@@ -1347,50 +1375,66 @@ function NewReservationDialog({
   const [paymentMode, setPaymentMode] = useState("por_encuentro");
   const [courtId, setCourtId] = useState("court-main");
   const [bookingTypeId, setBookingTypeId] = useState("type-rental");
+  const [busy, setBusy] = useState(false);
   const selectedType =
     typeOptions.find(([id]) => id === bookingTypeId) ?? typeOptions[0];
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const date = String(form.get("date"));
-    const time = String(form.get("time"));
-    const duration = Number(form.get("duration"));
-    const type =
-      typeOptions.find(([id]) => id === form.get("bookingTypeId")) ??
-      typeOptions[0];
-    const startsAt = toIso(date, time);
-    const endsAt = new Date(
-      Date.parse(startsAt) + duration * 60000,
-    ).toISOString();
-    const body = Object.fromEntries(form.entries());
-    const response = await fetch("/api/reservations", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...body,
-        startsAt,
-        endsAt,
-        color: body.color || type[2],
-        repeatWeekly: bookingTypeId === "type-fixed",
-      }),
-    });
-    const result = (await response.json()) as MutationResult;
-    if (!response.ok) toast.error(result.error);
-    else {
-      const createdCount = Number(result.createdCount ?? 1);
-      const skippedCount = Array.isArray(result.skipped)
-        ? result.skipped.length
-        : 0;
-      toast.success(
-        createdCount > 1
-          ? `${createdCount} turnos fijos creados`
-          : "Reserva creada",
-        skippedCount
-          ? { description: `${skippedCount} fechas ocupadas fueron omitidas.` }
-          : undefined,
+    if (busy) return;
+    setBusy(true);
+    try {
+      const form = new FormData(event.currentTarget);
+      const date = String(form.get("date"));
+      const time = String(form.get("time"));
+      const duration = Number(form.get("duration"));
+      const type =
+        typeOptions.find(([id]) => id === form.get("bookingTypeId")) ??
+        typeOptions[0];
+      const startsAt = toIso(date, time);
+      const endsAt = new Date(
+        Date.parse(startsAt) + duration * 60000,
+      ).toISOString();
+      const body = Object.fromEntries(form.entries());
+      const response = await fetch("/api/reservations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...body,
+          coverage: await resolveCoverage(form),
+          startsAt,
+          endsAt,
+          color: body.color || type[2],
+          repeatWeekly: bookingTypeId === "type-fixed",
+        }),
+      });
+      const result = (await response.json()) as MutationResult;
+      if (!response.ok) toast.error(result.error);
+      else {
+        const createdCount = Number(result.createdCount ?? 1);
+        const skippedCount = Array.isArray(result.skipped)
+          ? result.skipped.length
+          : 0;
+        toast.success(
+          createdCount > 1
+            ? `${createdCount} turnos fijos creados`
+            : "Reserva creada",
+          skippedCount
+            ? {
+                description: `${skippedCount} fechas ocupadas fueron omitidas.`,
+              }
+            : undefined,
+        );
+        setOpen(false);
+        await onSaved();
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "No se pudo guardar la reserva.",
       );
-      setOpen(false);
-      await onSaved();
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -1482,7 +1526,11 @@ function NewReservationDialog({
             <NativeSelect
               name="bookingTypeId"
               value={bookingTypeId}
-              onChange={(event) => setBookingTypeId(event.target.value)}
+              onChange={(event) => {
+                setBookingTypeId(event.target.value);
+                if (event.target.value === "type-monthly")
+                  setPaymentMode("mensual");
+              }}
               className="w-full"
             >
               {typeOptions.map(([id, name]) => (
@@ -1590,6 +1638,43 @@ function NewReservationDialog({
             Observaciones
             <Input name="notes" />
           </label>
+          <CoverageFields />
+          {paymentMode === "por_encuentro" && (
+            <details className="initial-deposit span-2">
+              <summary>Registrar seña recibida</summary>
+              <div className="form-grid">
+                <label>
+                  Importe de la seña
+                  <Input
+                    name="depositAmount"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    placeholder="Sin seña"
+                  />
+                </label>
+                <label>
+                  Recibió
+                  <select name="depositRecipient" defaultValue="">
+                    <option value="">Elegir destino</option>
+                    <option value="madryn_norte">Madryn Norte</option>
+                    <option value="buffet_madryn_norte">
+                      Buffet Madryn Norte
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  Medio
+                  <select name="depositMethod">
+                    <option value="efectivo">Efectivo</option>
+                    <option value="transferencia">Transferencia</option>
+                    <option value="mercado_pago">Mercado Pago</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          )}
           <div className="form-actions span-2">
             <Button
               type="button"
@@ -1598,7 +1683,9 @@ function NewReservationDialog({
             >
               Cancelar
             </Button>
-            <Button type="submit">Guardar reserva</Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? "Guardando…" : "Guardar reserva"}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -1675,6 +1762,8 @@ function EditReservationForm({
   onMove: (reservation: Reservation) => void;
 }) {
   const [paymentMode, setPaymentMode] = useState(reservation.paymentMode);
+  const [bookingTypeId, setBookingTypeId] = useState(reservation.bookingTypeId);
+  const [busy, setBusy] = useState(false);
   const parts = localParts(reservation.startsAt);
   const duration =
     (Date.parse(reservation.endsAt) - Date.parse(reservation.startsAt)) / 60000;
@@ -1748,32 +1837,45 @@ function EditReservationForm({
   };
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const date = String(form.get("date"));
-    const time = String(form.get("time"));
-    const minutes = Number(form.get("duration"));
-    const startsAt = toIso(date, time);
-    const endsAt = new Date(
-      Date.parse(startsAt) + minutes * 60000,
-    ).toISOString();
-    const body = Object.fromEntries(form.entries());
-    const response = await fetch(`/api/reservations/${reservation.id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...body,
-        startsAt,
-        endsAt,
-        version: reservation.version,
-        finalPrice: body.listPrice,
-      }),
-    });
-    const result = (await response.json()) as MutationResult;
-    if (!response.ok) toast.error(result.error);
-    else {
-      toast.success("Reserva actualizada");
-      setReservation(null);
-      await onSaved();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const form = new FormData(event.currentTarget);
+      const date = String(form.get("date"));
+      const time = String(form.get("time"));
+      const minutes = Number(form.get("duration"));
+      const startsAt = toIso(date, time);
+      const endsAt = new Date(
+        Date.parse(startsAt) + minutes * 60000,
+      ).toISOString();
+      const body = Object.fromEntries(form.entries());
+      const response = await fetch(`/api/reservations/${reservation.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...body,
+          coverage: await resolveCoverage(form),
+          startsAt,
+          endsAt,
+          version: reservation.version,
+          finalPrice: body.listPrice,
+        }),
+      });
+      const result = (await response.json()) as MutationResult;
+      if (!response.ok) toast.error(result.error);
+      else {
+        toast.success("Reserva actualizada");
+        setReservation(null);
+        await onSaved();
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "No se pudo guardar la reserva.",
+      );
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -1919,6 +2021,24 @@ function EditReservationForm({
             </NativeSelect>
           </label>
           <label>
+            Tipo de turno
+            <NativeSelect
+              name="bookingTypeId"
+              value={bookingTypeId}
+              onChange={(event) => {
+                setBookingTypeId(event.target.value);
+                if (event.target.value === "type-monthly")
+                  setPaymentMode("mensual");
+              }}
+            >
+              {typeOptions.map(([id, name]) => (
+                <NativeSelectOption key={id} value={id}>
+                  {name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+          <label>
             Modalidad de pago
             <NativeSelect
               name="paymentMode"
@@ -1951,7 +2071,15 @@ function EditReservationForm({
               <small>El pago mensual se agrega en Cobros.</small>
             )}
           </label>
-          <ColorField defaultValue={reservation.color} />
+          <ColorField
+            key={bookingTypeId}
+            defaultValue={
+              bookingTypeId === reservation.bookingTypeId
+                ? reservation.color
+                : (typeOptions.find(([id]) => id === bookingTypeId)?.[2] ??
+                  reservation.color)
+            }
+          />
           <label className="span-2">
             Observaciones
             <Input name="notes" defaultValue={reservation.notes} />
@@ -2021,6 +2149,7 @@ function EditReservationForm({
               </div>
             </section>
           )}
+          <CoverageFields reservationId={reservation.id} />
           <div className="form-actions span-2">
             <Button
               type="button"
@@ -2041,10 +2170,11 @@ function EditReservationForm({
             >
               Cerrar
             </Button>
-            <Button type="submit">Guardar cambios</Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? "Guardando…" : "Guardar cambios"}
+            </Button>
           </div>
         </form>
-        <ReservationCoverage reservation={reservation} onSaved={onSaved} />
         <p className="reservation-author">
           Reserva cargada por <strong>{reservation.createdByName}</strong>
         </p>
@@ -2158,147 +2288,54 @@ function StaffSelector({
   );
 }
 
-function ReservationCoverage({
-  reservation,
-  onSaved,
-}: {
-  reservation: Reservation;
-  onSaved: () => Promise<void>;
-}) {
-  const [logs, setLogs] = useState<WorkLog[]>([]);
-  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      const response = await fetch(
-        `/api/work-logs?reservationId=${encodeURIComponent(reservation.id)}`,
-      );
-      const result = (await response.json()) as {
-        error?: string;
-        workLogs: WorkLog[];
-        staff: { id: string; name: string }[];
-      };
-      if (!response.ok) throw new Error(result.error);
-      setLogs(result.workLogs);
-      setPeople(result.staff);
-      setError("");
-    } catch {
-      setError("No se pudo cargar el personal. Reintentá abriendo la reserva.");
-    }
-  }, [reservation.id]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0);
-    return () => window.clearTimeout(timer);
-  }, [load]);
-  const start = localParts(reservation.startsAt);
-  const end = localParts(reservation.endsAt);
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    setBusy(true);
-    try {
-      const response = await fetch("/api/work-logs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          reservationId: reservation.id,
-          staffId: values.get("staffId"),
-          startsAt: new Date(
-            `${values.get("startsAt")}:00-03:00`,
-          ).toISOString(),
-          endsAt: new Date(`${values.get("endsAt")}:00-03:00`).toISOString(),
-          functionName: values.get("functionName"),
-          notes: values.get("notes"),
-        }),
-      });
-      const result = (await response.json()) as MutationResult;
-      if (!response.ok) throw new Error(result.error);
-      toast.success("Cobertura registrada en horas de personal");
-      await load();
-      await onSaved();
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "No se pudo registrar la cobertura",
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
+function isOccupation(item: Reservation) {
   return (
-    <section id="reservation-coverage" className="coverage-panel">
-      <h3>Personal que cubrió el turno</h3>
-      <p>
-        Agregá una o varias personas, antes o después del turno. Cada registro
-        suma sus horas en Personal.
-      </p>
-      {error && <p role="alert">{error}</p>}
-      {logs.map((log) => (
-        <div key={log.id} className="coverage-row">
-          <strong>{log.staffName}</strong>
-          <span>
-            {dateTime.format(new Date(log.startsAt))} →{" "}
-            {dateTime.format(new Date(log.endsAt))}
-          </span>
-          <small>
-            {log.functionName} ·{" "}
-            {(
-              (Date.parse(log.endsAt) - Date.parse(log.startsAt)) /
-              3600000
-            ).toFixed(1)}{" "}
-            h
-          </small>
-        </div>
-      ))}
-      <form className="form-grid" onSubmit={submit}>
-        <label>
-          Persona
-          <StaffSelector people={people} onAdded={() => void load()} />
-        </label>
-        <label>
-          Función
-          <NativeSelect name="functionName">
-            <NativeSelectOption>Atención de cancha</NativeSelectOption>
-            <NativeSelectOption>Buffet</NativeSelectOption>
-            <NativeSelectOption>Organización de torneo</NativeSelectOption>
-            <NativeSelectOption>Limpieza o cierre</NativeSelectOption>
-            <NativeSelectOption>Otra</NativeSelectOption>
-          </NativeSelect>
-        </label>
-        <label>
-          Entrada
-          <Input
-            name="startsAt"
-            type="datetime-local"
-            defaultValue={`${start.date}T${start.time}`}
-            required
-          />
-        </label>
-        <label>
-          Salida
-          <Input
-            name="endsAt"
-            type="datetime-local"
-            defaultValue={`${end.date}T${end.time}`}
-            required
-          />
-        </label>
-        <label className="span-2">
-          Observaciones
-          <Input name="notes" />
-        </label>
-        <Button
-          className="span-2"
-          type="submit"
-          disabled={busy || !people.length}
-        >
-          {busy ? "Guardando…" : "Agregar persona y horas"}
-        </Button>
-      </form>
-    </section>
+    item.paymentMode === "mensual" ||
+    [
+      "type-monthly",
+      "type-training",
+      "type-tournament",
+      "type-tournament-external",
+      "type-event",
+      "type-block",
+    ].includes(item.bookingTypeId)
+  );
+}
+
+function CompactWeek({
+  weekStart,
+  onChange,
+}: {
+  weekStart: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="compact-week">
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Semana anterior"
+        onClick={() => onChange(addDays(weekStart, -7))}
+      >
+        <ChevronLeft />
+      </Button>
+      <Input
+        type="date"
+        aria-label="Elegir semana"
+        value={weekStart}
+        onChange={(event) =>
+          event.target.value && onChange(mondayForKey(event.target.value))
+        }
+      />
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Semana siguiente"
+        onClick={() => onChange(addDays(weekStart, 7))}
+      >
+        <ChevronRight />
+      </Button>
+    </div>
   );
 }
 
@@ -2326,15 +2363,14 @@ function ReservationsView({
   const [person, setPerson] = useState("all");
   const [type, setType] = useState("all");
   const [payment, setPayment] = useState("all");
+  const [group, setGroup] = useState(
+    coverageFilter === "missing" ? "all" : "reservations",
+  );
   const activeDay = day && mondayForKey(day) === weekStart ? day : "";
-  const missing = reservations.filter(
-    (item) =>
-      item.status !== "cancelado" &&
-      item.bookingTypeId !== "type-block" &&
-      !item.coverage?.length,
-  ).length;
   const filtered = reservations.filter(
     (item) =>
+      (group === "all" ||
+        (group === "occupations" ? isOccupation(item) : !isOccupation(item))) &&
       (!search ||
         `${item.clientName} ${item.phone} ${item.createdByName}`
           .toLowerCase()
@@ -2354,245 +2390,292 @@ function ReservationsView({
             !item.coverage?.length
           : !!item.coverage?.length)),
   );
+  const missing = filtered.filter(
+    (item) =>
+      item.status !== "cancelado" &&
+      item.bookingTypeId !== "type-block" &&
+      !item.coverage?.length,
+  ).length;
+  const reset = () => {
+    setSearch("");
+    setDay("");
+    setCourt("all");
+    setStatus("all");
+    setPerson("all");
+    setType("all");
+    setPayment("all");
+    setCoverageFilter("all");
+  };
   return (
-    <section className="content-card">
-      <div className="section-heading">
-        <div>
-          <h2>Reservas</h2>
-          <p>
-            {filtered.length} de {reservations.length} reservas · {missing} sin
-            personal asignado
-          </p>
+    <section className="content-card data-panel">
+      <div className="data-toolbar">
+        <div className="segmented" aria-label="Clase de ocupación">
+          {[
+            ["reservations", "Reservas"],
+            ["occupations", "Ocupaciones"],
+            ["all", "Todas"],
+          ].map(([value, label]) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={group === value ? "default" : "ghost"}
+              aria-pressed={group === value}
+              onClick={() => setGroup(value)}
+            >
+              {label}
+            </Button>
+          ))}
         </div>
-        <a className="button-link" href="/api/export?kind=reservations">
-          <Download /> Exportar Excel
-        </a>
-      </div>
-      <div className="query-filters">
+        <CompactWeek weekStart={weekStart} onChange={onWeekChange} />
         <Button
+          size="sm"
           variant="outline"
-          onClick={() => onWeekChange(addDays(weekStart, -7))}
+          onClick={() =>
+            downloadReport("reservas-" + weekStart, [
+              [
+                "Cliente",
+                "Tipo",
+                "Inicio",
+                "Fin",
+                "Cancha",
+                "Estado",
+                "Cargó",
+                "Personal",
+                "Importe",
+                "Saldo",
+                "Pagado",
+                "Seña",
+              ],
+              ...filtered.map((item) => [
+                item.clientName,
+                item.bookingType,
+                dateTime.format(new Date(item.startsAt)),
+                dateTime.format(new Date(item.endsAt)),
+                item.courtName,
+                item.status,
+                item.createdByName,
+                item.coverage?.map((p) => p.name).join(", "),
+                item.finalPrice,
+                item.balance,
+                item.paid,
+                item.depositPaid,
+              ]),
+            ])
+          }
         >
-          Semana anterior
+          <Download /> Reporte
         </Button>
-        <label>
-          Semana
-          <Input
-            type="date"
-            value={weekStart}
-            onChange={(event) => {
-              if (event.target.value)
-                onWeekChange(mondayForKey(event.target.value));
-            }}
-          />
-        </label>
         <Button
-          variant="outline"
-          onClick={() => onWeekChange(addDays(weekStart, 7))}
+          size="icon"
+          variant="ghost"
+          aria-label="Limpiar filtros"
+          onClick={reset}
         >
-          Semana siguiente
-        </Button>
-        <label>
-          Buscar
-          <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Cliente, teléfono o quien cargó"
-          />
-        </label>
-        <label>
-          Día
-          <Input
-            type="date"
-            value={activeDay}
-            onChange={(event) => {
-              setDay(event.target.value);
-              if (event.target.value)
-                onWeekChange(mondayForKey(event.target.value));
-            }}
-          />
-        </label>
-        <label>
-          Cancha
-          <NativeSelect
-            value={court}
-            onChange={(event) => setCourt(event.target.value)}
-          >
-            <NativeSelectOption value="all">Ambas canchas</NativeSelectOption>
-            {courtOptions.map((item) => (
-              <NativeSelectOption key={item.id} value={item.id}>
-                {item.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
-        <label>
-          Estado
-          <NativeSelect
-            value={status}
-            onChange={(event) => setStatus(event.target.value)}
-          >
-            <NativeSelectOption value="all">Todos</NativeSelectOption>
-            <NativeSelectOption value="pendiente">Pendiente</NativeSelectOption>
-            <NativeSelectOption value="confirmado">
-              Confirmado
-            </NativeSelectOption>
-            <NativeSelectOption value="cancelado">Cancelado</NativeSelectOption>
-          </NativeSelect>
-        </label>
-        <label>
-          Cobertura
-          <NativeSelect
-            value={coverageFilter}
-            onChange={(event) => setCoverageFilter(event.target.value)}
-          >
-            <NativeSelectOption value="all">Todas</NativeSelectOption>
-            <NativeSelectOption value="missing">
-              Sin personal asignado
-            </NativeSelectOption>
-            <NativeSelectOption value="assigned">
-              Con personal asignado
-            </NativeSelectOption>
-          </NativeSelect>
-        </label>
-        <label>
-          Personal
-          <NativeSelect
-            value={person}
-            onChange={(event) => setPerson(event.target.value)}
-          >
-            <NativeSelectOption value="all">
-              Cualquier persona
-            </NativeSelectOption>
-            {staff.map((item) => (
-              <NativeSelectOption key={item.id} value={item.id}>
-                {item.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
-        <label>
-          Actividad
-          <NativeSelect
-            value={type}
-            onChange={(event) => setType(event.target.value)}
-          >
-            <NativeSelectOption value="all">Todas</NativeSelectOption>
-            {typeOptions.map(([id, name]) => (
-              <NativeSelectOption key={id} value={id}>
-                {name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
-        <label>
-          Cobro
-          <NativeSelect
-            value={payment}
-            onChange={(event) => setPayment(event.target.value)}
-          >
-            <NativeSelectOption value="all">Todos</NativeSelectOption>
-            <NativeSelectOption value="pending">
-              Con saldo pendiente
-            </NativeSelectOption>
-            <NativeSelectOption value="paid">
-              Sin saldo pendiente
-            </NativeSelectOption>
-          </NativeSelect>
-        </label>
-        <Button
-          variant="outline"
-          onClick={() => {
-            setSearch("");
-            setDay("");
-            setCourt("all");
-            setStatus("all");
-            setPerson("all");
-            setType("all");
-            setPayment("all");
-            setCoverageFilter("all");
-          }}
-        >
-          Limpiar filtros
+          <RotateCcw />
         </Button>
       </div>
-      <Table>
+      <p className="table-note">
+        {filtered.length} registros · {missing} sin personal · Filtrá desde cada
+        columna
+      </p>
+      <Table className="filter-table reservations-table">
         <TableHeader>
           <TableRow>
-            <TableHead>Cliente</TableHead>
-            <TableHead>Fecha y hora</TableHead>
-            <TableHead>Cancha</TableHead>
-            <TableHead>Estado</TableHead>
-            <TableHead>Cargado por</TableHead>
-            <TableHead>Personal y horas</TableHead>
-            <TableHead>Importe</TableHead>
-            <TableHead>Saldo</TableHead>
+            <TableHead>
+              <label>
+                Cliente / cargó
+                <Input
+                  aria-label="Buscar cliente o quién cargó"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Buscar…"
+                />
+              </label>
+            </TableHead>
+            <TableHead>
+              <label>
+                Fecha y hora
+                <Input
+                  type="date"
+                  aria-label="Filtrar reservas por día"
+                  value={activeDay}
+                  onChange={(event) => {
+                    setDay(event.target.value);
+                    if (event.target.value)
+                      onWeekChange(mondayForKey(event.target.value));
+                  }}
+                />
+              </label>
+            </TableHead>
+            <TableHead>
+              <label>
+                Cancha
+                <select
+                  aria-label="Filtrar cancha"
+                  value={court}
+                  onChange={(event) => setCourt(event.target.value)}
+                >
+                  <option value="all">Ambas</option>
+                  <option value="court-main">Cancha 7</option>
+                  <option value="court-multi">Fútbol 5</option>
+                </select>
+              </label>
+            </TableHead>
+            <TableHead>
+              <label>
+                Tipo
+                <select
+                  aria-label="Filtrar tipo de turno"
+                  value={type}
+                  onChange={(event) => setType(event.target.value)}
+                >
+                  <option value="all">Todos</option>
+                  {typeOptions.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </TableHead>
+            <TableHead>
+              <label>
+                Estado
+                <select
+                  aria-label="Filtrar estado"
+                  value={status}
+                  onChange={(event) => setStatus(event.target.value)}
+                >
+                  <option value="all">Todos</option>
+                  {["pendiente", "confirmado", "cancelado"].map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
+                </select>
+              </label>
+            </TableHead>
+            <TableHead>
+              <label>
+                Personal
+                <select
+                  aria-label="Filtrar persona"
+                  value={person}
+                  onChange={(event) => setPerson(event.target.value)}
+                >
+                  <option value="all">Todos</option>
+                  {staff.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <select
+                aria-label="Filtrar cobertura"
+                value={coverageFilter}
+                onChange={(event) => setCoverageFilter(event.target.value)}
+              >
+                <option value="all">Cualquier cobertura</option>
+                <option value="missing">Sin personal</option>
+                <option value="assigned">Con personal</option>
+              </select>
+            </TableHead>
+            <TableHead>
+              <label>
+                Importe / saldo
+                <select
+                  aria-label="Filtrar cobro"
+                  value={payment}
+                  onChange={(event) => setPayment(event.target.value)}
+                >
+                  <option value="all">Todos</option>
+                  <option value="pending">Pendientes</option>
+                  <option value="paid">Sin saldo</option>
+                </select>
+              </label>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {!filtered.length && (
             <TableRow>
-              <TableCell colSpan={8}>
-                No hay reservas con estos filtros.
+              <TableCell colSpan={7}>
+                No hay registros con estos filtros.
               </TableCell>
             </TableRow>
           )}
           {filtered.map((item) => (
             <TableRow key={item.id}>
               <TableCell>
-                <span
-                  className="color-dot"
-                  style={{ background: item.color }}
-                />
                 <button
                   className="reservation-link"
                   onClick={() => onEdit(item)}
                 >
+                  <span
+                    className="color-dot"
+                    style={{ background: item.color }}
+                  />
                   {item.clientName}
                 </button>
-                <small>{item.bookingType}</small>
+                <small>Cargó: {item.createdByName}</small>
               </TableCell>
-              <TableCell>{dateTime.format(new Date(item.startsAt))}</TableCell>
-              <TableCell>{item.courtName}</TableCell>
+              <TableCell>
+                {dateTime.format(new Date(item.startsAt))}
+                <small>Hasta {localParts(item.endsAt).time}</small>
+              </TableCell>
+              <TableCell>
+                <span
+                  className={
+                    item.courtId === "court-main"
+                      ? "court-label-main"
+                      : "court-label-multi"
+                  }
+                >
+                  {item.courtId === "court-main" ? "Cancha 7" : "Fútbol 5"}
+                </span>
+              </TableCell>
+              <TableCell>
+                {typeOptions.find(([id]) => id === item.bookingTypeId)?.[1] ??
+                  item.bookingType}
+              </TableCell>
               <TableCell>
                 <span className={`status-chip status-${item.status}`}>
                   {item.status}
                 </span>
               </TableCell>
-              <TableCell>{item.createdByName}</TableCell>
               <TableCell>
-                <span
-                  className={!item.coverage?.length ? "unassigned-badge" : ""}
-                >
-                  {item.coverage?.map((entry) => entry.name).join(", ") ||
-                    "Sin personal"}
-                </span>
+                <button className="text-action" onClick={() => onEdit(item)}>
+                  {item.coverage?.map((p) => p.name).join(", ") ||
+                    "Asignar personal"}
+                </button>
                 <small>
-                  {(item.coverageHours ?? 0).toLocaleString("es-AR")} h
-                  registradas
+                  {(item.coverageHours ?? 0).toLocaleString("es-AR")} h de
+                  cobertura
                 </small>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onEdit(item)}
-                >
-                  Consultar / cargar horas
-                </Button>
               </TableCell>
               <TableCell>
                 {item.paymentMode === "mensual"
-                  ? "Abono"
+                  ? "Mensual"
                   : money.format(item.finalPrice)}
-              </TableCell>
-              <TableCell>
-                {item.paymentMode === "mensual"
-                  ? "—"
-                  : money.format(item.balance)}
+                <small>
+                  {item.paymentMode === "mensual"
+                    ? "Cobro separado"
+                    : "Saldo " + money.format(item.balance)}
+                </small>
+                {item.depositPaid > 0 && (
+                  <small className="deposit-badge">
+                    Seña {money.format(item.depositPaid)}
+                  </small>
+                )}
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      {group === "occupations" && (
+        <p className="table-note">
+          Actividades, torneos, eventos y mensuales. También ocupan la agenda.
+        </p>
+      )}
     </section>
   );
 }
@@ -2609,25 +2692,38 @@ function PaymentsView({
   onSaved: () => Promise<void>;
 }) {
   const [paymentKind, setPaymentKind] = useState("turno");
+  const [busy, setBusy] = useState(false);
+  const paymentRequest = useRef<string | null>(null);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const body = Object.fromEntries(
-      new FormData(event.currentTarget).entries(),
-    );
-    const response = await fetch("/api/payments", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...body,
-        paidAt: new Date(`${String(body.paidAt)}:00-03:00`).toISOString(),
-      }),
-    });
-    const result = (await response.json()) as MutationResult;
-    if (!response.ok) toast.error(result.error);
-    else {
-      toast.success("Cobro registrado");
-      setOpen(false);
-      await onSaved();
+    if (busy) return;
+    setBusy(true);
+    paymentRequest.current ??= crypto.randomUUID();
+    try {
+      const body = Object.fromEntries(
+        new FormData(event.currentTarget).entries(),
+      );
+      const response = await fetch("/api/payments", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...body,
+          requestId: paymentRequest.current,
+          paidAt: new Date(`${String(body.paidAt)}:00-03:00`).toISOString(),
+        }),
+      });
+      const result = (await response.json()) as MutationResult;
+      if (!response.ok) toast.error(result.error);
+      else {
+        paymentRequest.current = null;
+        toast.success("Cobro registrado");
+        setOpen(false);
+        await onSaved();
+      }
+    } catch {
+      toast.error("No se pudo guardar el cobro. Revisá la conexión.");
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -2662,12 +2758,47 @@ function PaymentsView({
             </p>
           </div>
           <div className="heading-actions">
-            <a
-              className="button-link secondary"
-              href="/api/export?kind=payments"
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                downloadReport("cobros-semana", [
+                  [
+                    "Fecha",
+                    "Reserva / ingreso mensual",
+                    "Período",
+                    "Concepto",
+                    "Destino",
+                    "Medio",
+                    "Importe",
+                    "Notas",
+                  ],
+                  ...(data?.payments ?? []).map((item) => [
+                    dateTime.format(new Date(item.paidAt)),
+                    item.monthlyLabel ??
+                      data?.reservations.find(
+                        (r) => r.id === item.reservationId,
+                      )?.clientName ??
+                      data?.subscriptions.find(
+                        (r) => r.seriesId === item.seriesId,
+                      )?.clientName ??
+                      "Abono",
+                    item.period,
+                    item.paymentKind,
+                    item.recipient === "madryn_norte"
+                      ? "Madryn Norte"
+                      : item.recipient === "buffet_madryn_norte"
+                        ? "Buffet Madryn Norte"
+                        : "Sin especificar",
+                    item.method,
+                    item.amount,
+                    item.notes,
+                  ]),
+                ])
+              }
             >
-              <Download /> Exportar
-            </a>
+              <Download /> Reporte
+            </Button>
             <Dialog open={open} onOpenChange={setOpen}>
               <DialogTrigger asChild>
                 <Button>
@@ -2692,6 +2823,9 @@ function PaymentsView({
                     >
                       <NativeSelectOption value="turno">
                         Pago de un turno
+                      </NativeSelectOption>
+                      <NativeSelectOption value="mensual">
+                        Ingreso mensual libre
                       </NativeSelectOption>
                       <NativeSelectOption value="abono">
                         Abono mensual
@@ -2718,20 +2852,32 @@ function PaymentsView({
                     </label>
                   ) : (
                     <>
-                      <label>
-                        Abonado
-                        <NativeSelect name="seriesId" className="w-full">
-                          {data?.subscriptions.map((item) => (
-                            <NativeSelectOption
-                              key={item.seriesId}
-                              value={item.seriesId}
-                            >
-                              {item.clientName}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
-                      </label>
-                      <label>
+                      {paymentKind === "mensual" ? (
+                        <label className="span-2">
+                          Cliente / actividad
+                          <Input
+                            name="monthlyLabel"
+                            required
+                            maxLength={120}
+                            placeholder="Ej.: Escuela de hockey"
+                          />
+                        </label>
+                      ) : (
+                        <label className="span-2">
+                          Abonado
+                          <NativeSelect name="seriesId" className="w-full">
+                            {data?.subscriptions.map((item) => (
+                              <NativeSelectOption
+                                key={item.seriesId}
+                                value={item.seriesId}
+                              >
+                                {item.clientName}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </label>
+                      )}
+                      <label className="span-2">
                         Período
                         <Input
                           name="period"
@@ -2744,6 +2890,48 @@ function PaymentsView({
                       </label>
                     </>
                   )}
+                  <label>
+                    Concepto
+                    <NativeSelect
+                      name="paymentKind"
+                      key={paymentKind}
+                      defaultValue={
+                        paymentKind === "turno" ? "pago" : "mensual"
+                      }
+                    >
+                      {paymentKind === "turno" ? (
+                        <>
+                          <NativeSelectOption value="pago">
+                            Pago de turno
+                          </NativeSelectOption>
+                          <NativeSelectOption value="seña">
+                            Seña
+                          </NativeSelectOption>
+                          <NativeSelectOption value="saldo">
+                            Pago del saldo
+                          </NativeSelectOption>
+                        </>
+                      ) : (
+                        <NativeSelectOption value="mensual">
+                          Mensual
+                        </NativeSelectOption>
+                      )}
+                    </NativeSelect>
+                  </label>
+                  <label>
+                    Recibió
+                    <NativeSelect name="recipient" defaultValue="" required>
+                      <NativeSelectOption value="" disabled>
+                        Elegir destino
+                      </NativeSelectOption>
+                      <NativeSelectOption value="madryn_norte">
+                        Madryn Norte
+                      </NativeSelectOption>
+                      <NativeSelectOption value="buffet_madryn_norte">
+                        Buffet Madryn Norte
+                      </NativeSelectOption>
+                    </NativeSelect>
+                  </label>
                   <label>
                     Importe
                     <Input name="amount" type="number" min="1" required />
@@ -2776,8 +2964,8 @@ function PaymentsView({
                     Observaciones
                     <Input name="notes" />
                   </label>
-                  <Button className="span-2" type="submit">
-                    Guardar pago
+                  <Button className="span-2" type="submit" disabled={busy}>
+                    {busy ? "Guardando…" : "Guardar pago"}
                   </Button>
                 </form>
               </DialogContent>
@@ -2789,7 +2977,7 @@ function PaymentsView({
             <TableRow>
               <TableHead>Fecha</TableHead>
               <TableHead>Reserva / abono</TableHead>
-              <TableHead>Medio</TableHead>
+              <TableHead>Destino / medio</TableHead>
               <TableHead>Notas</TableHead>
               <TableHead>Importe</TableHead>
             </TableRow>
@@ -2802,9 +2990,18 @@ function PaymentsView({
                   {data.reservations.find(
                     (reservation) => reservation.id === item.reservationId,
                   )?.clientName ??
-                    `${data.subscriptions.find((subscription) => subscription.seriesId === item.seriesId)?.clientName ?? "Abono"} ${item.period ?? ""}`}
+                    `${item.monthlyLabel ?? data.subscriptions.find((subscription) => subscription.seriesId === item.seriesId)?.clientName ?? "Abono"} ${item.period ?? ""}`}
                 </TableCell>
-                <TableCell>{item.method.replaceAll("_", " ")}</TableCell>
+                <TableCell>
+                  {item.recipient === "madryn_norte"
+                    ? "Madryn Norte"
+                    : item.recipient === "buffet_madryn_norte"
+                      ? "Buffet Madryn Norte"
+                      : "Sin especificar"}
+                  <small>
+                    {item.paymentKind} · {item.method.replaceAll("_", " ")}
+                  </small>
+                </TableCell>
                 <TableCell>{item.notes}</TableCell>
                 <TableCell>
                   <strong>{money.format(item.amount)}</strong>
@@ -2859,6 +3056,7 @@ function StaffView({
       Date.parse(item.startsAt) < to &&
       Date.parse(item.endsAt) > from,
   );
+  const credits = creditedHours(filtered, from, to);
   const hoursFor = (item: WorkLog) =>
     overlapHours(item.startsAt, item.endsAt, from, to);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -2930,7 +3128,7 @@ function StaffView({
               ? "Horas del día seleccionado"
               : "Horas de la semana filtradas"
           }
-          value={`${filtered.reduce((sum, item) => sum + hoursFor(item), 0).toLocaleString("es-AR")} h`}
+          value={`${totalStaffHours(filtered, from, to).toLocaleString("es-AR")} h`}
           tone="green"
         />
         <Metric
@@ -2945,10 +3143,10 @@ function StaffView({
           )}
         />
         <Metric
-          label="Horas adicionales en la consulta"
+          label="Horas adicionales (sin duplicar)"
           value={`${filtered
             .filter((item) => !item.reservationId)
-            .reduce((sum, item) => sum + hoursFor(item), 0)
+            .reduce((sum, item) => sum + (credits.get(item.id) ?? 0), 0)
             .toLocaleString("es-AR")} h`}
         />
       </div>
@@ -2961,21 +3159,50 @@ function StaffView({
             </p>
           </div>
           <div className="heading-actions">
-            <a className="button-link secondary" href="/api/export?kind=staff">
-              <Download /> Exportar
-            </a>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                downloadReport("personal-" + (activeDay || weekStart), [
+                  [
+                    "Persona",
+                    "Entrada",
+                    "Salida",
+                    "Horas reales sin duplicar",
+                    "Duración de cobertura",
+                    "Función",
+                    "Reserva / adicional",
+                  ],
+                  ...filtered.map((item) => [
+                    item.staffName,
+                    dateTime.format(new Date(item.startsAt)),
+                    dateTime.format(new Date(item.endsAt)),
+                    credits.get(item.id) ?? 0,
+                    hoursFor(item),
+                    item.functionName,
+                    item.reservationId
+                      ? (data?.reservations.find(
+                          (r) => r.id === item.reservationId,
+                        )?.clientName ?? "Reserva")
+                      : "Adicional",
+                  ]),
+                ])
+              }
+            >
+              <Download /> Reporte
+            </Button>
             <Button
               onClick={() => {
                 setAdditionalOnly(true);
                 setOpen(true);
               }}
             >
-              Agregar horas adicionales
+              + Adicionales
             </Button>
             <Dialog open={open} onOpenChange={setOpen}>
               <DialogTrigger asChild>
                 <Button onClick={() => setAdditionalOnly(false)}>
-                  <Plus /> Cargar horas
+                  <Plus /> Horas
                 </Button>
               </DialogTrigger>
               <DialogContent>
@@ -3063,95 +3290,90 @@ function StaffView({
             </Dialog>
           </div>
         </div>
-        <div className="query-filters">
+        <div className="data-toolbar">
+          <CompactWeek weekStart={weekStart} onChange={onWeekChange} />
           <Button
-            variant="outline"
-            onClick={() => onWeekChange(addDays(weekStart, -7))}
-          >
-            Semana anterior
-          </Button>
-          <label>
-            Semana
-            <Input
-              type="date"
-              value={weekStart}
-              onChange={(event) => {
-                if (event.target.value)
-                  onWeekChange(mondayForKey(event.target.value));
-              }}
-            />
-          </label>
-          <Button
-            variant="outline"
-            onClick={() => onWeekChange(addDays(weekStart, 7))}
-          >
-            Semana siguiente
-          </Button>
-          <label>
-            Día del personal
-            <Input
-              type="date"
-              value={activeDay}
-              onBlur={(event) => pickStaffDay(event.currentTarget.value)}
-              onInput={(event) => pickStaffDay(event.currentTarget.value)}
-              onChange={(event) => {
-                pickStaffDay(event.target.value);
-              }}
-            />
-          </label>
-          <label>
-            Persona
-            <NativeSelect
-              value={person}
-              onChange={(event) => setPerson(event.target.value)}
-            >
-              <NativeSelectOption value="all">
-                Todo el personal
-              </NativeSelectOption>
-              {(data?.staff ?? []).map((item) => (
-                <NativeSelectOption key={item.id} value={item.id}>
-                  {item.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          <label>
-            Origen de las horas
-            <NativeSelect
-              value={origin}
-              onChange={(event) => setOrigin(event.target.value)}
-            >
-              <NativeSelectOption value="all">
-                Reservas y adicionales
-              </NativeSelectOption>
-              <NativeSelectOption value="reservation">
-                Vinculadas a reservas
-              </NativeSelectOption>
-              <NativeSelectOption value="additional">
-                Solo adicionales
-              </NativeSelectOption>
-            </NativeSelect>
-          </label>
-          <Button
-            variant="outline"
+            variant="ghost"
+            size="sm"
             onClick={() => {
               setDay("");
               setPerson("all");
               setOrigin("all");
             }}
           >
-            Ver toda la semana
+            Limpiar
           </Button>
         </div>
-        <Table>
+        <div className="person-totals">
+          {Array.from(new Set(filtered.map((item) => item.staffId))).map(
+            (id) => (
+              <span key={id}>
+                <strong>
+                  {filtered.find((p) => p.staffId === id)?.staffName}
+                </strong>{" "}
+                {totalStaffHours(
+                  filtered.filter((p) => p.staffId === id),
+                  from,
+                  to,
+                ).toLocaleString("es-AR")}{" "}
+                h
+              </span>
+            ),
+          )}
+        </div>
+        <p className="table-note">
+          Tiempo real por persona: los horarios simultáneos cuentan una sola
+          vez. Las dos coberturas se conservan.
+        </p>
+        <Table className="filter-table staff-table">
           <TableHeader>
             <TableRow>
-              <TableHead>Persona</TableHead>
-              <TableHead>Entrada</TableHead>
+              <TableHead>
+                <label>
+                  Persona
+                  <select
+                    aria-label="Filtrar personal"
+                    value={person}
+                    onChange={(event) => setPerson(event.target.value)}
+                  >
+                    <option value="all">Todos</option>
+                    {(data?.staff ?? []).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </TableHead>
+              <TableHead>
+                <label>
+                  Día / entrada
+                  <Input
+                    type="date"
+                    aria-label="Día del personal"
+                    value={activeDay}
+                    onChange={(event) => pickStaffDay(event.target.value)}
+                    onInput={(event) => pickStaffDay(event.currentTarget.value)}
+                  />
+                </label>
+              </TableHead>
               <TableHead>Salida</TableHead>
-              <TableHead>Horas</TableHead>
+              <TableHead>Horas reales</TableHead>
               <TableHead>Función</TableHead>
-              <TableHead>Reserva / adicional</TableHead>
+              <TableHead>
+                <label>
+                  Origen
+                  <select
+                    aria-label="Filtrar origen de horas"
+                    value={origin}
+                    onChange={(event) => setOrigin(event.target.value)}
+                  >
+                    <option value="all">Reservas y adicionales</option>
+                    <option value="reservation">Reservas</option>
+                    <option value="additional">Adicionales</option>
+                  </select>
+                </label>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -3172,9 +3394,15 @@ function StaffView({
                 </TableCell>
                 <TableCell>{dateTime.format(new Date(item.endsAt))}</TableCell>
                 <TableCell>
-                  {hoursFor(item).toLocaleString("es-AR", {
+                  {(credits.get(item.id) ?? 0).toLocaleString("es-AR", {
                     maximumFractionDigits: 2,
                   })}
+                  {hoursFor(item) > (credits.get(item.id) ?? 0) + 0.001 && (
+                    <small className="overlap-note">
+                      Comparte horario · cobertura{" "}
+                      {hoursFor(item).toLocaleString("es-AR")} h
+                    </small>
+                  )}
                 </TableCell>
                 <TableCell>{item.functionName}</TableCell>
                 <TableCell>

@@ -45,7 +45,9 @@ export async function GET(request: Request) {
     .select({
       amount: payments.amount,
       method: payments.method,
+      recipient: payments.recipient,
       seriesId: payments.seriesId,
+      monthlyLabel: payments.monthlyLabel,
       reservationId: payments.reservationId,
     })
     .from(payments)
@@ -124,7 +126,9 @@ export async function GET(request: Request) {
         100,
     ) / 100;
   const subscriptionIncome = received
-    .filter((item) => item.seriesId && !item.reservationId)
+    .filter(
+      (item) => (item.seriesId || item.monthlyLabel) && !item.reservationId,
+    )
     .reduce((sum, item) => sum + item.amount, 0);
   const methods = Object.fromEntries(
     ["efectivo", "mercado_pago", "transferencia", "otro"].map((method) => [
@@ -140,6 +144,16 @@ export async function GET(request: Request) {
     turnIncome,
     subscriptionIncome,
     methods,
+    recipients: Object.fromEntries(
+      ["madryn_norte", "buffet_madryn_norte", "sin_especificar"].map(
+        (recipient) => [
+          recipient,
+          received
+            .filter((p) => (p.recipient ?? "sin_especificar") === recipient)
+            .reduce((sum, p) => sum + p.amount, 0),
+        ],
+      ),
+    ),
     paymentCount: received.length,
     buffet:
       buffet || sales.length

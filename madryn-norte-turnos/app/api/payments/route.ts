@@ -1,32 +1,61 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { auditLog, payments, reservations } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
+
+export async function GET(request: Request) {
+  const auth = await requireApiUser();
+  if ("error" in auth) return auth.error;
+  const reservationId = new URL(request.url).searchParams.get("reservationId");
+  if (!reservationId)
+    return Response.json({ error: "Falta la reserva." }, { status: 400 });
+  const rows = await getDb()
+    .select()
+    .from(payments)
+    .where(eq(payments.reservationId, reservationId))
+    .orderBy(asc(payments.paidAt));
+  return Response.json({ payments: rows });
+}
 export async function POST(request: Request) {
   const auth = await requireApiUser(["administrador", "encargado"]);
   if ("error" in auth) return auth.error;
   const payload = (await request.json()) as Record<string, unknown>;
   const amount = Number(payload.amount ?? 0);
+  const monthlyLabel = String(payload.monthlyLabel ?? "")
+    .trim()
+    .slice(0, 120);
+  const targets = [
+    payload.reservationId,
+    payload.seriesId,
+    monthlyLabel,
+  ].filter(Boolean).length;
   if (
     !Number.isFinite(amount) ||
     !(amount > 0) ||
     amount > 1e10 ||
-    (!payload.reservationId && !payload.seriesId) ||
-    (payload.reservationId && payload.seriesId)
+    targets !== 1
   )
     return Response.json(
-      { error: "Indicá el importe y una reserva o abono." },
+      { error: "Indicá el importe y una reserva, abono o ingreso mensual." },
       { status: 400 },
     );
-  if (payload.seriesId && !payload.period)
+  if (
+    (payload.seriesId || monthlyLabel) &&
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(payload.period ?? ""))
+  )
     return Response.json(
       { error: "Indicá el período del abono." },
       { status: 400 },
     );
   const method = String(payload.method ?? "efectivo");
+  const recipient = payload.recipient ? String(payload.recipient) : null;
+  const paymentKind = String(payload.paymentKind ?? "pago");
   const paidAt = new Date(String(payload.paidAt ?? new Date().toISOString()));
   const requestId = payload.requestId ? String(payload.requestId) : null;
   if (
+    (recipient !== null &&
+      !["madryn_norte", "buffet_madryn_norte"].includes(recipient)) ||
+    !["pago", "seña", "saldo", "mensual"].includes(paymentKind) ||
     !["efectivo", "mercado_pago", "transferencia", "otro"].includes(method) ||
     !Number.isFinite(paidAt.getTime()) ||
     (requestId && !/^[0-9a-f-]{36}$/i.test(requestId))
@@ -40,6 +69,9 @@ export async function POST(request: Request) {
     reservationId: payload.reservationId ? String(payload.reservationId) : null,
     seriesId: payload.seriesId ? String(payload.seriesId) : null,
     period: payload.period ? String(payload.period) : null,
+    monthlyLabel: monthlyLabel || null,
+    recipient,
+    paymentKind,
     amount: Math.round(amount * 100) / 100,
     method,
     paidAt: paidAt.toISOString(),
@@ -58,7 +90,11 @@ export async function POST(request: Request) {
       existing.amount === row.amount &&
       existing.reservationId === row.reservationId &&
       existing.seriesId === row.seriesId &&
+      existing.monthlyLabel === row.monthlyLabel &&
+      existing.period === row.period &&
       existing.method === row.method &&
+      existing.recipient === row.recipient &&
+      existing.paymentKind === row.paymentKind &&
       existing.paidAt === row.paidAt
       ? existing
       : null;
@@ -127,15 +163,13 @@ export async function POST(request: Request) {
       { status: 409 },
     );
   }
-  await db
-    .insert(auditLog)
-    .values({
-      id: crypto.randomUUID(),
-      entityType: "payment",
-      entityId: row.id,
-      action: "create",
-      afterJson: JSON.stringify(row),
-      userId: auth.user.id,
-    });
+  await db.insert(auditLog).values({
+    id: crypto.randomUUID(),
+    entityType: "payment",
+    entityId: row.id,
+    action: "create",
+    afterJson: JSON.stringify(row),
+    userId: auth.user.id,
+  });
   return Response.json({ payment: row }, { status: 201 });
 }

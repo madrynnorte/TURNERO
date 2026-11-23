@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Copy, Printer } from "lucide-react";
+import { Printer } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,6 +31,7 @@ type WeekIncome = {
   paymentCount: number;
   totalIncome: number;
   methods: Record<string, number>;
+  recipients: Record<string, number>;
   buffetSales: BuffetSale[];
   buffetLegacy: null | {
     amount: number;
@@ -121,13 +122,25 @@ export default function IncomePanel({
   const incomeText = current
     ? `Madryn Norte · ${weekLabel}\nTurnos y actividades: ${current.summary.count}\nHoras de cancha: ${new Intl.NumberFormat("es-AR").format(current.summary.hours)} h\nIngresos por turnos y abonos cobrados: ${money.format(current.turnIncome)}\nIngresos por buffet: ${current.buffet ? money.format(current.buffet.amount) : "PENDIENTE DE CARGA"}\nTotal${current.buffet ? "" : " parcial"}: ${money.format(current.totalIncome)}\n${current.subscriptionIncome ? `Incluye abonos cobrados por ${money.format(current.subscriptionIncome)}.\n` : ""}Los ingresos corresponden a pagos recibidos durante esta semana.`
     : "";
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success("Resumen copiado para WhatsApp");
-    } catch {
-      toast.error("No se pudo copiar. Podés seleccionar el texto del resumen.");
-    }
+  const printReport = () => {
+    const sections = Array.from(
+      document.querySelectorAll<HTMLDetailsElement>(
+        ".income-panel .report-details",
+      ),
+    );
+    const previous = sections.map((section) => section.open);
+    sections.forEach((section) => {
+      section.open = true;
+    });
+    window.addEventListener(
+      "afterprint",
+      () =>
+        sections.forEach((section, index) => {
+          section.open = previous[index];
+        }),
+      { once: true },
+    );
+    window.print();
   };
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -289,11 +302,8 @@ export default function IncomePanel({
             <Button onClick={add} disabled={busy}>
               Agregar ingreso de buffet
             </Button>
-            <Button variant="outline" onClick={() => void copy(incomeText)}>
-              <Copy /> Copiar ingresos para WhatsApp
-            </Button>
-            <Button variant="outline" onClick={() => window.print()}>
-              <Printer /> Imprimir
+            <Button variant="outline" onClick={printReport}>
+              <Printer /> Sacar reporte
             </Button>
           </div>
         )}
@@ -420,29 +430,41 @@ export default function IncomePanel({
             ))}
           </div>
         )}
-        {ready && <pre className="summary-preview">{incomeText}</pre>}
+        {ready && (
+          <details className="report-details" open>
+            <summary>Resumen de ingresos</summary>
+            <pre className="summary-preview">
+              {incomeText}
+              {"\n\nDestino de los pagos por turnos y mensuales:\n"}
+              {Object.entries(current.recipients)
+                .map(
+                  ([key, amount]) =>
+                    (key === "madryn_norte"
+                      ? "Madryn Norte"
+                      : key === "buffet_madryn_norte"
+                        ? "Buffet Madryn Norte"
+                        : "Sin especificar") +
+                    ": " +
+                    money.format(amount),
+                )
+                .join("\n")}
+            </pre>
+          </details>
+        )}
       </section>
       <section className="content-card">
         <div className="section-heading">
           <div>
-            <h2>Detalle de turnos para compartir</h2>
+            <h2>Reporte de turnos</h2>
             <p>Se arma desde la agenda, sin volver a escribir cada turno.</p>
           </div>
-          <Button
-            variant="outline"
-            disabled={!ready}
-            onClick={() =>
-              void copy(
-                `Madryn Norte · ${weekLabel}\n\n${current?.summary.text ?? ""}`,
-              )
-            }
-          >
-            <Copy /> Copiar turnos para WhatsApp
-          </Button>
         </div>
-        <pre className="summary-preview">
-          {ready ? current.summary.text : "Cargando turnos…"}
-        </pre>
+        <details className="report-details">
+          <summary>Ver detalle de la agenda</summary>
+          <pre className="summary-preview">
+            {ready ? current.summary.text : "Cargando turnos…"}
+          </pre>
+        </details>
         <p className="report-meta">
           El importe previsto de la agenda y los ingresos cobrados se muestran
           por separado: un turno puede pagarse en otra semana.

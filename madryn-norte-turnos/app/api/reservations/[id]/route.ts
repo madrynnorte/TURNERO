@@ -1,7 +1,14 @@
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { getDb } from "@/db";
-import { auditLog, reservationSlots, reservations } from "@/db/schema";
+import {
+  auditLog,
+  reservationSlots,
+  reservations,
+  bookingTypes,
+  workLogs,
+} from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
+import { prepareCoverage } from "@/lib/reservation-coverage";
 
 function slotsFor(start: string, end: string) {
   const startMs = Date.parse(start);
@@ -75,6 +82,30 @@ export async function PATCH(
         { status: 409 },
       );
   }
+  const bookingTypeId = String(payload.bookingTypeId ?? before.bookingTypeId);
+  const [type] = await db
+    .select()
+    .from(bookingTypes)
+    .where(eq(bookingTypes.id, bookingTypeId))
+    .limit(1);
+  if (!type)
+    return Response.json({ error: "Tipo de turno inválido." }, { status: 400 });
+  let coverage;
+  try {
+    coverage = await prepareCoverage(
+      db,
+      payload.coverage,
+      id,
+      startsAt,
+      endsAt,
+      auth.user.id,
+    );
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Personal inválido." },
+      { status: 400 },
+    );
+  }
   const paymentMode = String(payload.paymentMode ?? before.paymentMode);
   const listPrice =
     paymentMode === "mensual"
@@ -83,6 +114,11 @@ export async function PATCH(
   const finalPrice =
     paymentMode === "mensual" ? 0 : Number(payload.finalPrice ?? listPrice);
   const updates = {
+    bookingTypeId,
+    seriesId:
+      paymentMode === "mensual"
+        ? (before.seriesId ?? `series-${crypto.randomUUID()}`)
+        : before.seriesId,
     clientName: String(payload.clientName ?? before.clientName),
     phone: String(payload.phone ?? before.phone),
     startsAt,
@@ -97,28 +133,60 @@ export async function PATCH(
     version: before.version + 1,
     updatedAt: new Date().toISOString(),
   };
-  await db
-    .delete(reservationSlots)
-    .where(eq(reservationSlots.reservationId, id));
-  await db.update(reservations).set(updates).where(eq(reservations.id, id));
-  if (status !== "cancelado")
-    await db.insert(reservationSlots).values(
-      slots.map((slotAt) => ({
-        id: crypto.randomUUID(),
-        reservationId: id,
-        courtId,
-        slotAt,
-      })),
+  try {
+    await db.batch([
+      db.delete(reservationSlots).where(eq(reservationSlots.reservationId, id)),
+      db.update(reservations).set(updates).where(eq(reservations.id, id)),
+      ...(status !== "cancelado"
+        ? [
+            db
+              .insert(reservationSlots)
+              .values(
+                slots.map((slotAt) => ({
+                  id: crypto.randomUUID(),
+                  reservationId: id,
+                  courtId,
+                  slotAt,
+                })),
+              ),
+          ]
+        : []),
+      ...coverage.map((entry) =>
+        db
+          .insert(workLogs)
+          .values({ ...entry, reservationId: id })
+          .onConflictDoUpdate({
+            target: workLogs.id,
+            set: {
+              staffId: entry.staffId,
+              startsAt: entry.startsAt,
+              endsAt: entry.endsAt,
+              functionName: entry.functionName,
+              notes: entry.notes,
+            },
+          }),
+      ),
+      db
+        .insert(auditLog)
+        .values({
+          id: crypto.randomUUID(),
+          entityType: "reservation",
+          entityId: id,
+          action: "update",
+          beforeJson: JSON.stringify(before),
+          afterJson: JSON.stringify({ ...updates, coverage }),
+          userId: auth.user.id,
+        }),
+    ]);
+  } catch {
+    return Response.json(
+      {
+        error:
+          "No se pudieron guardar los cambios. La cancha puede haberse ocupado. Actualizá e intentá de nuevo.",
+      },
+      { status: 409 },
     );
-  await db.insert(auditLog).values({
-    id: crypto.randomUUID(),
-    entityType: "reservation",
-    entityId: id,
-    action: "update",
-    beforeJson: JSON.stringify(before),
-    afterJson: JSON.stringify(updates),
-    userId: auth.user.id,
-  });
+  }
   return Response.json({ reservation: { ...before, ...updates } });
 }
 

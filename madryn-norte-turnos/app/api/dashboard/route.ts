@@ -10,6 +10,7 @@ import {
   workLogs,
 } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
+import { totalStaffHours } from "@/lib/work-hours";
 
 export async function GET(request: Request) {
   const auth = await requireApiUser();
@@ -98,6 +99,7 @@ export async function GET(request: Request) {
         .select({
           reservationId: payments.reservationId,
           amount: payments.amount,
+          paymentKind: payments.paymentKind,
         })
         .from(payments)
         .where(
@@ -116,6 +118,7 @@ export async function GET(request: Request) {
   const coverageRows = bookingRows.length
     ? await db
         .select({
+          id: workLogs.id,
           reservationId: workLogs.reservationId,
           staffId: staff.id,
           staffName: staff.name,
@@ -147,14 +150,13 @@ export async function GET(request: Request) {
           ]),
       ).values(),
     ),
+    depositPaid: bookingPayments
+      .filter((p) => p.reservationId === booking.id && p.paymentKind === "seña")
+      .reduce((sum, p) => sum + p.amount, 0),
     paid: paidByReservation.get(booking.id) ?? 0,
-    coverageHours: coverageRows
-      .filter((item) => item.reservationId === booking.id)
-      .reduce(
-        (sum, item) =>
-          sum + (Date.parse(item.endsAt) - Date.parse(item.startsAt)) / 3600000,
-        0,
-      ),
+    coverageHours: totalStaffHours(
+      coverageRows.filter((item) => item.reservationId === booking.id),
+    ),
     balance: Math.max(
       0,
       booking.finalPrice - (paidByReservation.get(booking.id) ?? 0),
@@ -175,16 +177,10 @@ export async function GET(request: Request) {
         sum + (Date.parse(item.endsAt) - Date.parse(item.startsAt)) / 3600000,
       0,
     );
-  const staffHours = workRows.reduce(
-    (sum, item) =>
-      sum +
-      Math.max(
-        0,
-        Math.min(Date.parse(item.endsAt), Date.parse(to)) -
-          Math.max(Date.parse(item.startsAt), Date.parse(from)),
-      ) /
-        3600000,
-    0,
+  const staffHours = totalStaffHours(
+    workRows,
+    Date.parse(from),
+    Date.parse(to),
   );
   return Response.json({
     user: auth.user,
