@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   auditLog,
@@ -12,6 +12,7 @@ import {
 import { requireApiUser } from "@/lib/auth";
 import { weekRange } from "@/lib/report-week";
 import { operatingSummary } from "@/lib/operating-summary";
+import { ensureRecurring } from "@/lib/recurring-reservations";
 
 export async function GET(request: Request) {
   const auth = await requireApiUser();
@@ -20,6 +21,7 @@ export async function GET(request: Request) {
   if (!range)
     return Response.json({ error: "Elegí una fecha válida." }, { status: 400 });
   const db = getDb();
+  await ensureRecurring(range.from, range.to);
   const bookings = await db
     .select({
       id: reservations.id,
@@ -36,6 +38,7 @@ export async function GET(request: Request) {
     .innerJoin(courts, eq(courts.id, reservations.courtId))
     .where(
       and(
+        isNull(reservations.deletedAt),
         gte(reservations.startsAt, range.from),
         lt(reservations.startsAt, range.to),
       ),

@@ -39,6 +39,7 @@ wrangler.production.jsonc
 next-env.d.ts
 /dist/
 /.wrangler/
+__pycache__/
 # Checkout-local execution profile and tool state; never publish them.
 /.sites-runtime/
 /.agents/

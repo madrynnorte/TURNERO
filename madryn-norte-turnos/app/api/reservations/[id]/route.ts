@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, ne } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   auditLog,
@@ -6,9 +6,12 @@ import {
   reservations,
   bookingTypes,
   workLogs,
+  recurringRules,
+  recurringExceptions,
 } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
 import { prepareCoverage } from "@/lib/reservation-coverage";
+import { ensureRecurring, localDay } from "@/lib/recurring-reservations";
 
 function slotsFor(start: string, end: string) {
   const startMs = Date.parse(start);
@@ -41,7 +44,7 @@ export async function PATCH(
     .from(reservations)
     .where(eq(reservations.id, id))
     .limit(1);
-  if (!before)
+  if (!before || before.deletedAt)
     return Response.json({ error: "Reserva inexistente" }, { status: 404 });
   const expectedVersion = Number(payload.version ?? before.version);
   if (expectedVersion !== before.version)
@@ -64,6 +67,7 @@ export async function PATCH(
   const status = String(payload.status ?? before.status);
   if (!["pendiente", "confirmado", "cancelado"].includes(status))
     return Response.json({ error: "Estado inválido" }, { status: 400 });
+  await ensureRecurring(startsAt, endsAt);
   if (status !== "cancelado") {
     const conflicts = await db
       .select({ id: reservationSlots.id })
@@ -136,19 +140,29 @@ export async function PATCH(
   try {
     await db.batch([
       db.delete(reservationSlots).where(eq(reservationSlots.reservationId, id)),
+      ...(before.recurrenceId &&
+      (startsAt !== before.startsAt || status === "cancelado")
+        ? [
+            db
+              .insert(recurringExceptions)
+              .values({
+                ruleId: before.recurrenceId,
+                onDate: before.recurrenceDate ?? localDay(before.startsAt),
+              })
+              .onConflictDoNothing(),
+          ]
+        : []),
       db.update(reservations).set(updates).where(eq(reservations.id, id)),
       ...(status !== "cancelado"
         ? [
-            db
-              .insert(reservationSlots)
-              .values(
-                slots.map((slotAt) => ({
-                  id: crypto.randomUUID(),
-                  reservationId: id,
-                  courtId,
-                  slotAt,
-                })),
-              ),
+            db.insert(reservationSlots).values(
+              slots.map((slotAt) => ({
+                id: crypto.randomUUID(),
+                reservationId: id,
+                courtId,
+                slotAt,
+              })),
+            ),
           ]
         : []),
       ...coverage.map((entry) =>
@@ -166,17 +180,15 @@ export async function PATCH(
             },
           }),
       ),
-      db
-        .insert(auditLog)
-        .values({
-          id: crypto.randomUUID(),
-          entityType: "reservation",
-          entityId: id,
-          action: "update",
-          beforeJson: JSON.stringify(before),
-          afterJson: JSON.stringify({ ...updates, coverage }),
-          userId: auth.user.id,
-        }),
+      db.insert(auditLog).values({
+        id: crypto.randomUUID(),
+        entityType: "reservation",
+        entityId: id,
+        action: "update",
+        beforeJson: JSON.stringify(before),
+        afterJson: JSON.stringify({ ...updates, coverage }),
+        userId: auth.user.id,
+      }),
     ]);
   } catch {
     return Response.json(
@@ -207,41 +219,74 @@ export async function DELETE(
   if (!before)
     return Response.json({ error: "Reserva inexistente" }, { status: 404 });
 
-  if (scope === "series" && before.seriesId) {
-    const seriesReservations = await db
-      .select()
-      .from(reservations)
-      .where(eq(reservations.seriesId, before.seriesId));
-    const ids = seriesReservations.map((item) => item.id);
-    if (ids.length)
-      await db
-        .delete(reservationSlots)
-        .where(inArray(reservationSlots.reservationId, ids));
-    await db
-      .delete(reservations)
-      .where(eq(reservations.seriesId, before.seriesId));
-    await db.insert(auditLog).values({
+  const now = new Date().toISOString();
+  const stoppingDay = before.recurrenceDate ?? localDay(before.startsAt);
+  const endsOn = new Date(Date.parse(stoppingDay + "T12:00:00Z") - 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const targets =
+    scope === "series" && (before.recurrenceId || before.seriesId)
+      ? await db
+          .select()
+          .from(reservations)
+          .where(
+            and(
+              before.recurrenceId
+                ? eq(reservations.recurrenceId, before.recurrenceId)
+                : eq(reservations.seriesId, before.seriesId!),
+              gte(reservations.startsAt, before.startsAt),
+              isNull(reservations.deletedAt),
+            ),
+          )
+      : [before];
+  const ids = targets.map((row) => row.id);
+  await db.batch([
+    db
+      .delete(reservationSlots)
+      .where(inArray(reservationSlots.reservationId, ids)),
+    ...(before.recurrenceId
+      ? scope === "series"
+        ? [
+            db
+              .update(recurringRules)
+              .set({ active: false, endsOn, updatedAt: now })
+              .where(eq(recurringRules.id, before.recurrenceId)),
+          ]
+        : [
+            db
+              .insert(recurringExceptions)
+              .values({
+                ruleId: before.recurrenceId,
+                onDate: before.recurrenceDate ?? localDay(before.startsAt),
+              })
+              .onConflictDoNothing(),
+          ]
+      : scope === "series" && before.seriesId
+        ? [
+            db
+              .update(recurringRules)
+              .set({ active: false, endsOn, updatedAt: now })
+              .where(eq(recurringRules.seriesId, before.seriesId)),
+          ]
+        : []),
+    db
+      .delete(workLogs)
+      .where(
+        and(inArray(workLogs.reservationId, ids), gte(workLogs.startsAt, now)),
+      ),
+    db
+      .update(reservations)
+      .set({ status: "cancelado", deletedAt: now, updatedAt: now })
+      .where(inArray(reservations.id, ids)),
+    db.insert(auditLog).values({
       id: crypto.randomUUID(),
-      entityType: "reservation-series",
-      entityId: before.seriesId,
-      action: "delete-series",
-      beforeJson: JSON.stringify(seriesReservations),
+      entityType: scope === "series" ? "reservation-series" : "reservation",
+      entityId: before.recurrenceId ?? before.id,
+      action: scope === "series" ? "stop-continuity" : "delete-occurrence",
+      beforeJson: JSON.stringify(targets),
+      afterJson: JSON.stringify({ deletedAt: now, scope }),
       userId: auth.user.id,
-    });
-    return Response.json({ deleted: ids.length, scope: "series" });
-  }
-
-  await db
-    .delete(reservationSlots)
-    .where(eq(reservationSlots.reservationId, id));
-  await db.delete(reservations).where(eq(reservations.id, id));
-  await db.insert(auditLog).values({
-    id: crypto.randomUUID(),
-    entityType: "reservation",
-    entityId: id,
-    action: "delete",
-    beforeJson: JSON.stringify(before),
-    userId: auth.user.id,
-  });
-  return Response.json({ deleted: 1, scope: "one" });
+    }),
+  ]);
+  return Response.json({ deleted: ids.length, scope });
 }

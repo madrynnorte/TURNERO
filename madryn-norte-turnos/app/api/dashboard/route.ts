@@ -1,4 +1,15 @@
-import { and, asc, eq, gt, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  gte,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+} from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   bookingTypes,
@@ -11,6 +22,7 @@ import {
 } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
 import { totalStaffHours } from "@/lib/work-hours";
+import { ensureRecurring } from "@/lib/recurring-reservations";
 
 export async function GET(request: Request) {
   const auth = await requireApiUser();
@@ -23,6 +35,17 @@ export async function GET(request: Request) {
     url.searchParams.get("to") ??
     new Date(Date.now() + 14 * 86400000).toISOString();
   const db = getDb();
+  if (
+    !Number.isFinite(Date.parse(from)) ||
+    !Number.isFinite(Date.parse(to)) ||
+    Date.parse(to) <= Date.parse(from) ||
+    Date.parse(to) - Date.parse(from) > 92 * 86400000
+  )
+    return Response.json(
+      { error: "Elegí un rango de hasta 92 días." },
+      { status: 400 },
+    );
+  await ensureRecurring(from, to);
   const bookingRows = await db
     .select({
       id: reservations.id,
@@ -44,6 +67,7 @@ export async function GET(request: Request) {
       discountReason: reservations.discountReason,
       finalPrice: reservations.finalPrice,
       seriesId: reservations.seriesId,
+      recurrenceId: reservations.recurrenceId,
       version: reservations.version,
       createdByName: users.displayName,
     })
@@ -51,7 +75,13 @@ export async function GET(request: Request) {
     .innerJoin(courts, eq(courts.id, reservations.courtId))
     .innerJoin(bookingTypes, eq(bookingTypes.id, reservations.bookingTypeId))
     .innerJoin(users, eq(users.id, reservations.createdBy))
-    .where(and(gte(reservations.startsAt, from), lt(reservations.startsAt, to)))
+    .where(
+      and(
+        isNull(reservations.deletedAt),
+        gte(reservations.startsAt, from),
+        lt(reservations.startsAt, to),
+      ),
+    )
     .orderBy(asc(reservations.startsAt));
   const monthlyRows = await db
     .select({
@@ -74,8 +104,12 @@ export async function GET(request: Request) {
     ).values(),
   );
   const paymentRows = await db
-    .select()
+    .select({
+      ...getTableColumns(payments),
+      clientName: reservations.clientName,
+    })
     .from(payments)
+    .leftJoin(reservations, eq(reservations.id, payments.reservationId))
     .where(and(gte(payments.paidAt, from), lt(payments.paidAt, to)))
     .orderBy(asc(payments.paidAt));
   const workRows = await db

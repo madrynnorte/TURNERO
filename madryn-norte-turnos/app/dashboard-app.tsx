@@ -92,6 +92,7 @@ type Reservation = {
   paid: number;
   balance: number;
   seriesId?: string | null;
+  recurrenceId?: string | null;
   version: number;
   createdByName: string;
   coverage: { id: string; name: string }[];
@@ -100,6 +101,7 @@ type Reservation = {
 };
 type Payment = {
   id: string;
+  clientName?: string | null;
   reservationId?: string | null;
   seriesId?: string | null;
   period?: string | null;
@@ -1415,9 +1417,11 @@ function NewReservationDialog({
           ? result.skipped.length
           : 0;
         toast.success(
-          createdCount > 1
-            ? `${createdCount} turnos fijos creados`
-            : "Reserva creada",
+          bookingTypeId === "type-fixed"
+            ? "Turno fijo creado · continuidad semanal"
+            : createdCount > 1
+              ? `${createdCount} turnos fijos creados`
+              : "Reserva creada",
           skippedCount
             ? {
                 description: `${skippedCount} fechas ocupadas fueron omitidas.`,
@@ -1541,20 +1545,10 @@ function NewReservationDialog({
             </NativeSelect>
           </label>
           {bookingTypeId === "type-fixed" && (
-            <label className="span-2 recurrence-field">
-              Repetir semanalmente hasta
-              <Input
-                name="repeatUntil"
-                type="date"
-                defaultValue={addDays(defaultDate, 364)}
-                min={defaultDate}
-                required
-              />
-              <small>
-                Se cargará automáticamente el mismo día y horario durante un
-                año. Las fechas ya ocupadas se omiten.
-              </small>
-            </label>
+            <p className="span-2 recurrence-field">
+              Se repite cada semana de forma continua. Al eliminar, podés elegir
+              solo esa fecha o detener la continuidad.
+            </p>
           )}
           <label>
             Estado
@@ -1772,8 +1766,10 @@ function EditReservationForm({
   const [actionBusy, setActionBusy] = useState(false);
   const [deleteChoicesOpen, setDeleteChoicesOpen] = useState(false);
   const [showCopy, setShowCopy] = useState(false);
-  const isRecurring =
-    reservation.bookingTypeId === "type-fixed" && Boolean(reservation.seriesId);
+  const isRecurring = Boolean(
+    reservation.recurrenceId ||
+      (reservation.bookingTypeId === "type-fixed" && reservation.seriesId),
+  );
 
   const copyReservation = async () => {
     setActionBusy(true);
@@ -1814,7 +1810,7 @@ function EditReservationForm({
   const deleteReservation = async (scope: "one" | "series") => {
     const message =
       scope === "series"
-        ? "¿Eliminar todos los turnos de esta recurrencia?"
+        ? "¿Detener esta continuidad desde esta fecha? Los turnos anteriores se conservan."
         : "¿Eliminar solamente esta reserva?";
     if (!window.confirm(message)) return;
     setActionBusy(true);
@@ -2120,7 +2116,7 @@ function EditReservationForm({
           </section>
           {deleteChoicesOpen && isRecurring && (
             <section className="delete-choice-panel span-2">
-              <strong>Este turno pertenece a una recurrencia</strong>
+              <strong>Este es un turno fijo semanal</strong>
               <span>¿Qué querés eliminar?</span>
               <div>
                 <Button
@@ -2137,7 +2133,7 @@ function EditReservationForm({
                   onClick={() => deleteReservation("series")}
                   disabled={actionBusy}
                 >
-                  Toda la recurrencia
+                  Detener continuidad
                 </Button>
                 <Button
                   type="button"
@@ -2776,6 +2772,7 @@ function PaymentsView({
                   ...(data?.payments ?? []).map((item) => [
                     dateTime.format(new Date(item.paidAt)),
                     item.monthlyLabel ??
+                      item.clientName ??
                       data?.reservations.find(
                         (r) => r.id === item.reservationId,
                       )?.clientName ??
@@ -2987,9 +2984,10 @@ function PaymentsView({
               <TableRow key={item.id}>
                 <TableCell>{dateTime.format(new Date(item.paidAt))}</TableCell>
                 <TableCell>
-                  {data.reservations.find(
-                    (reservation) => reservation.id === item.reservationId,
-                  )?.clientName ??
+                  {item.clientName ??
+                    data.reservations.find(
+                      (reservation) => reservation.id === item.reservationId,
+                    )?.clientName ??
                     `${item.monthlyLabel ?? data.subscriptions.find((subscription) => subscription.seriesId === item.seriesId)?.clientName ?? "Abono"} ${item.period ?? ""}`}
                 </TableCell>
                 <TableCell>

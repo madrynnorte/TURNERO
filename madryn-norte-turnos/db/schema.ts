@@ -95,6 +95,9 @@ export const reservations = sqliteTable(
     finalPrice: real("final_price").notNull().default(0),
     responsibleId: text("responsible_id"),
     seriesId: text("series_id"),
+    recurrenceId: text("recurrence_id"),
+    recurrenceDate: text("recurrence_date"),
+    deletedAt: text("deleted_at"),
     source: text("source").notNull().default("app"),
     version: integer("version").notNull().default(1),
     createdBy: text("created_by")
@@ -110,6 +113,10 @@ export const reservations = sqliteTable(
   (table) => [
     index("idx_reservations_court_start").on(table.courtId, table.startsAt),
     index("idx_reservations_series").on(table.seriesId),
+    uniqueIndex("idx_reservations_recurrence_date").on(
+      table.recurrenceId,
+      table.recurrenceDate,
+    ),
     index("idx_reservations_status").on(table.status),
     index("idx_reservations_client").on(table.clientName),
   ],
@@ -133,6 +140,37 @@ export const reservationSlots = sqliteTable(
       table.slotAt,
     ),
     index("idx_reservation_slots_reservation").on(table.reservationId),
+  ],
+);
+
+export const recurringRules = sqliteTable("recurring_rules", {
+  id: text("id").primaryKey(),
+  seriesId: text("series_id").notNull(),
+  templateJson: text("template_json").notNull(),
+  weekday: integer("weekday").notNull(),
+  localTime: text("local_time").notNull(),
+  durationMinutes: integer("duration_minutes").notNull(),
+  startsOn: text("starts_on").notNull(),
+  endsOn: text("ends_on"),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  createdBy: text("created_by")
+    .notNull()
+    .references(() => users.id),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`CURRENT_TIMESTAMP`),
+});
+
+export const recurringExceptions = sqliteTable(
+  "recurring_exceptions",
+  {
+    ruleId: text("rule_id")
+      .notNull()
+      .references(() => recurringRules.id),
+    onDate: text("on_date").notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_recurring_exceptions_date").on(table.ruleId, table.onDate),
   ],
 );
 

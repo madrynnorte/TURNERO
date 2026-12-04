@@ -7,9 +7,15 @@ import {
   reservations,
   workLogs,
   payments,
+  recurringRules,
 } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
 import { prepareCoverage } from "@/lib/reservation-coverage";
+import {
+  ensureRecurring,
+  localDay,
+  localClock,
+} from "@/lib/recurring-reservations";
 
 function buildSlots(start: string, end: string) {
   const startMs = Date.parse(start);
@@ -74,6 +80,10 @@ export async function POST(request: Request) {
   );
   const repeatWeekly =
     bookingTypeId === "type-fixed" && payload.repeatWeekly === true;
+  const recurrenceId =
+    repeatWeekly && status !== "cancelado"
+      ? `fixed-${crypto.randomUUID()}`
+      : null;
   const requestedRepeatDate = Date.parse(
     `${String(payload.repeatUntil ?? "")}T23:59:59-03:00`,
   );
@@ -91,7 +101,7 @@ export async function POST(request: Request) {
   const occurrences: { startsAt: string; endsAt: string; slots: string[] }[] =
     [];
   const duration = Date.parse(endsAt) - Date.parse(startsAt);
-  for (let index = 0; index < (repeatWeekly ? 54 : 1); index += 1) {
+  for (let index = 0; index < 1; index += 1) {
     const occurrenceStart = Date.parse(startsAt) + index * 7 * 86400000;
     if (index > 0 && occurrenceStart > repeatUntil) break;
     const occurrenceStartsAt = new Date(occurrenceStart).toISOString();
@@ -139,6 +149,7 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+  await ensureRecurring(startsAt, endsAt);
   const created = [];
   const skipped: string[] = [];
   for (const occurrence of occurrences) {
@@ -180,6 +191,8 @@ export async function POST(request: Request) {
         ? String(payload.responsibleId)
         : null,
       seriesId,
+      recurrenceId,
+      recurrenceDate: recurrenceId ? localDay(occurrence.startsAt) : null,
       createdBy: auth.user.id,
     };
     try {
@@ -200,47 +213,83 @@ export async function POST(request: Request) {
       }));
       await db.batch([
         db.insert(reservations).values(row),
+        ...(recurrenceId
+          ? [
+              db.insert(recurringRules).values({
+                id: recurrenceId,
+                seriesId: seriesId!,
+                weekday: new Date(
+                  localDay(startsAt) + "T12:00:00Z",
+                ).getUTCDay(),
+                localTime: localClock(startsAt),
+                durationMinutes: duration / 60000,
+                startsOn: localDay(startsAt),
+                endsOn: Number.isFinite(requestedRepeatDate)
+                  ? String(payload.repeatUntil)
+                  : null,
+                templateJson: JSON.stringify({
+                  clientName,
+                  phone: row.phone,
+                  courtId,
+                  bookingTypeId,
+                  color: row.color,
+                  notes: row.notes,
+                  paymentMode,
+                  listPrice,
+                  finalPrice,
+                  discountType,
+                  discountValue,
+                  discountReason: row.discountReason,
+                  coverage: coverage.map((entry) => ({
+                    staffId: entry.staffId,
+                    functionName: entry.functionName,
+                    notes: entry.notes,
+                    startOffsetMinutes:
+                      (Date.parse(entry.startsAt) - Date.parse(startsAt)) /
+                      60000,
+                    endOffsetMinutes:
+                      (Date.parse(entry.endsAt) - Date.parse(startsAt)) / 60000,
+                  })),
+                }),
+                createdBy: auth.user.id,
+              }),
+            ]
+          : []),
         ...(status !== "cancelado"
           ? [
-              db
-                .insert(reservationSlots)
-                .values(
-                  occurrence.slots.map((slotAt) => ({
-                    id: crypto.randomUUID(),
-                    reservationId: id,
-                    courtId,
-                    slotAt,
-                  })),
-                ),
+              db.insert(reservationSlots).values(
+                occurrence.slots.map((slotAt) => ({
+                  id: crypto.randomUUID(),
+                  reservationId: id,
+                  courtId,
+                  slotAt,
+                })),
+              ),
             ]
           : []),
         ...coverageRows.map((entry) => db.insert(workLogs).values(entry)),
         ...(depositAmount > 0 && created.length === 0
           ? [
-              db
-                .insert(payments)
-                .values({
-                  id: crypto.randomUUID(),
-                  reservationId: id,
-                  amount: Math.round(depositAmount * 100) / 100,
-                  method: depositMethod,
-                  recipient: depositRecipient,
-                  paymentKind: "seña",
-                  paidAt: new Date().toISOString(),
-                  createdBy: auth.user.id,
-                }),
+              db.insert(payments).values({
+                id: crypto.randomUUID(),
+                reservationId: id,
+                amount: Math.round(depositAmount * 100) / 100,
+                method: depositMethod,
+                recipient: depositRecipient,
+                paymentKind: "seña",
+                paidAt: new Date().toISOString(),
+                createdBy: auth.user.id,
+              }),
             ]
           : []),
-        db
-          .insert(auditLog)
-          .values({
-            id: crypto.randomUUID(),
-            entityType: "reservation",
-            entityId: id,
-            action: repeatWeekly ? "create-series" : "create",
-            afterJson: JSON.stringify({ ...row, coverage: coverageRows }),
-            userId: auth.user.id,
-          }),
+        db.insert(auditLog).values({
+          id: crypto.randomUUID(),
+          entityType: "reservation",
+          entityId: id,
+          action: repeatWeekly ? "create-series" : "create",
+          afterJson: JSON.stringify({ ...row, coverage: coverageRows }),
+          userId: auth.user.id,
+        }),
       ]);
       created.push(row);
     } catch {
