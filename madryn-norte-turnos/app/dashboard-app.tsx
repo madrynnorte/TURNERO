@@ -32,6 +32,7 @@ import {
   PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +42,7 @@ import IncomePanel from "./income-panel";
 import ReservationPayment from "./reservation-payment";
 import CoverageFields, { resolveCoverage } from "./coverage-fields";
 import { downloadReport } from "@/lib/download-report";
+import { attachSchedulePinch } from "@/lib/schedule-pinch";
 import { overlapHours, creditedHours, totalStaffHours } from "@/lib/work-hours";
 import { Button } from "@/components/ui/button";
 import {
@@ -905,6 +907,44 @@ function AgendaView({
   const [touchDropKey, setTouchDropKey] = useState<string | null>(null);
   const suppressBookingClick = useRef(false);
   const pointerDrag = useRef<Reservation | null>(null);
+  const scheduleElement = useRef<HTMLElement | null>(null);
+  const zoomRef = useRef(zoom);
+  const pinching = useRef(false);
+  const dragCapture = useRef<{ element: HTMLSpanElement; id: number } | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+  useEffect(() => {
+    const element = scheduleElement.current;
+    if (!element || compactOnly) return;
+    return attachSchedulePinch(element, {
+      getZoom: () => zoomRef.current,
+      setZoom: (value) => {
+        zoomRef.current = value;
+        setZoom(value);
+      },
+      onStart: () => {
+        pinching.current = true;
+        pointerDrag.current = null;
+        suppressBookingClick.current = true;
+        const capture = dragCapture.current;
+        if (capture?.element.hasPointerCapture(capture.id))
+          capture.element.releasePointerCapture(capture.id);
+        dragCapture.current = null;
+        setDragged(null);
+        setTouchDraggingId(null);
+        setTouchDropKey(null);
+      },
+      onEnd: () => {
+        pinching.current = false;
+        window.setTimeout(() => {
+          suppressBookingClick.current = false;
+        }, 350);
+      },
+    });
+  }, [compactOnly, setDragged]);
   const slotAtPoint = (x: number, y: number) => {
     const element = document.elementFromPoint(x, y);
     const column = element?.closest<HTMLElement>(".day-column[data-day]");
@@ -919,8 +959,10 @@ function AgendaView({
     event: ReactPointerEvent<HTMLSpanElement>,
     reservation: Reservation,
   ) => {
+    if (pinching.current || !event.isPrimary) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
+    dragCapture.current = { element: event.currentTarget, id: event.pointerId };
     pointerDrag.current = reservation;
     suppressBookingClick.current = true;
     setTouchDraggingId(reservation.id);
@@ -940,6 +982,7 @@ function AgendaView({
     }
     window.setTimeout(() => (suppressBookingClick.current = false), 300);
     pointerDrag.current = null;
+    dragCapture.current = null;
     setDragged(null);
     setTouchDraggingId(null);
     setTouchDropKey(null);
@@ -1193,13 +1236,16 @@ function AgendaView({
         </section>
       ) : (
         <section
+          ref={scheduleElement}
           className={`schedule-card ${mobileWeek ? "mobile-week" : "mobile-day"}`}
           aria-busy={loading}
           data-density={zoom < 26 ? "compact" : "normal"}
+          aria-label="Agenda: separá o juntá dos dedos para cambiar el zoom"
           style={
             {
               "--slot-height": `${zoom}px`,
               "--day-width": `${Math.round(zoom * 3)}px`,
+              "--booking-font-size": `${Math.max(7, Math.min(11, zoom * 0.1 + 5))}px`,
             } as CSSProperties
           }
         >
@@ -1235,11 +1281,13 @@ function AgendaView({
                     data-touch-target={
                       touchDropKey === `${day.key}-${hour}` ? "true" : undefined
                     }
-                    onClick={() =>
-                      moveTarget
-                        ? onDropReservation(moveTarget, day.key, hour)
-                        : onCreateAt(day.key, hour)
-                    }
+                    onClick={() => {
+                      if (pinching.current || suppressBookingClick.current)
+                        return;
+                      if (moveTarget)
+                        onDropReservation(moveTarget, day.key, hour);
+                      else onCreateAt(day.key, hour);
+                    }}
                     onDragOver={(event) => event.preventDefault()}
                     onDrop={(event) => {
                       event.preventDefault();
@@ -1280,9 +1328,26 @@ function AgendaView({
                     const span =
                       (Date.parse(item.endsAt) - Date.parse(item.startsAt)) /
                       1800000;
+                    const cardHeight = span * zoom - 9;
+                    const people =
+                      item.coverage?.map((person) => person.name).join(", ") ||
+                      "Sin asignar";
+                    const details = `${item.clientName}. ${parts.time} a ${localParts(item.endsAt).time}. ${item.courtName}. Cargó: ${item.createdByName}. Cubre: ${people}.`;
                     return (
                       <button
                         draggable
+                        title={details}
+                        aria-label={details}
+                        data-label-size={
+                          cardHeight < 14
+                            ? "marker"
+                            : cardHeight < 34
+                              ? "tiny"
+                              : cardHeight < 66
+                                ? "short"
+                                : "full"
+                        }
+                        data-narrow={shared ? "true" : undefined}
                         onClick={() => {
                           if (suppressBookingClick.current) return;
                           onEditReservation(item);
@@ -1296,20 +1361,24 @@ function AgendaView({
                         onContextMenu={(event) => event.preventDefault()}
                         key={item.id}
                         className={`booking court-${item.courtId === "court-main" ? "main" : "multi"} status-${item.status} ${touchDraggingId === item.id ? "touch-dragging" : ""}`}
-                        style={{
-                          top: `calc(${start} * var(--slot-height) + 5px)`,
-                          height: `calc(${span} * var(--slot-height) - 9px)`,
-                          background: item.color,
-                          left:
-                            shared && item.courtId !== "court-main"
-                              ? "51%"
-                              : "4px",
-                          right:
-                            shared && item.courtId === "court-main"
-                              ? "51%"
-                              : "4px",
-                          zIndex: item.courtId === "court-main" ? 5 : 4,
-                        }}
+                        style={
+                          {
+                            top: `calc(${start} * var(--slot-height) + 5px)`,
+                            height: `calc(${span} * var(--slot-height) - 9px)`,
+                            background: item.color,
+                            left:
+                              shared && item.courtId !== "court-main"
+                                ? "51%"
+                                : "4px",
+                            right:
+                              shared && item.courtId === "court-main"
+                                ? "51%"
+                                : "4px",
+                            zIndex: item.courtId === "court-main" ? 5 : 4,
+                            "--booking-lines":
+                              cardHeight < 22 ? 1 : cardHeight < 34 ? 2 : 3,
+                          } as CSSProperties
+                        }
                       >
                         <span
                           className="booking-drag-handle"
@@ -1326,23 +1395,21 @@ function AgendaView({
                         >
                           <Move />
                         </span>
-                        <strong>
+                        <strong className="booking-title">
                           {item.clientName}
-                          {item.depositPaid > 0 ? " · Señado" : ""}
                         </strong>
-                        <small className="booking-people">
+                        <small className="booking-people booking-author">
                           Cargó: {item.createdByName}
                         </small>
-                        <small className="booking-people">
-                          Cubre:{" "}
-                          {item.coverage
-                            ?.map((person) => person.name)
-                            .join(", ") || "Sin asignar"}
+                        <small className="booking-people booking-coverage">
+                          Cubre: {people}
                         </small>
-                        <span>
-                          {parts.time} · {item.courtName}
+                        <span className="booking-time">
+                          {parts.time} ·{" "}
+                          {item.courtId === "court-main" ? "F7" : "F5"}
+                          {item.depositPaid > 0 ? " · Seña" : ""}
                         </span>
-                        <span>
+                        <span className="booking-balance">
                           {item.paymentMode === "mensual"
                             ? "Abono mensual"
                             : item.balance > 0

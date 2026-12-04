@@ -611,7 +611,7 @@ h1 {
   }
 }
 
-/* One vertical scroll, native pinch zoom, and explicit drag handles. */
+/* One-finger native scrolling; two-finger zoom belongs to the schedule. */
 .schedule-card {
   max-height: none;
   touch-action: auto;
@@ -1450,26 +1450,16 @@ h1 {
 
 body .schedule-card {
   max-height: none;
-  touch-action: auto;
+  touch-action: pan-x pan-y;
+  overflow-anchor: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 body .schedule-card .schedule-grid {
   padding-bottom: 32px;
 }
-body .schedule-card[data-density="compact"] .booking {
-  padding: 1px 2px;
-}
-body .schedule-card[data-density="compact"] .booking strong {
-  font-size: 8px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding-right: 0;
-}
-body .schedule-card[data-density="compact"] .booking span {
-  display: none !important;
-}
 body .booking {
-  touch-action: auto;
+  touch-action: pan-x pan-y;
 }
 body .booking .booking-people {
   display: block;
@@ -1477,10 +1467,6 @@ body .booking .booking-people {
   line-height: 1.12;
   color: #24463b;
   font-weight: 600;
-}
-body .schedule-card[data-density="compact"] .booking .booking-people {
-  font-size: 7px;
-  line-height: 1;
 }
 .manual-staff {
   display: grid;
@@ -2334,4 +2320,129 @@ body .form-grid > .color-picker {
   color: #456553;
   border-left: 2px solid #a7d1b3;
   padding: 3px 7px;
+}
+
+/* Dense cards must fit their time slot at every schedule zoom level. */
+body .schedule-card .booking {
+  container-type: inline-size;
+  padding: 3px 4px;
+  border-width: 2px;
+  border-radius: 6px;
+  box-shadow: 0 2px 5px #173e361c;
+  text-align: left;
+  overflow: hidden;
+}
+body .schedule-card .booking .booking-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--booking-lines, 3);
+  line-clamp: var(--booking-lines, 3);
+  padding: 0;
+  margin: 0 0 2px;
+  font-size: 11px;
+  line-height: 1.08;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+body .schedule-card .booking .booking-people,
+body .schedule-card .booking .booking-time {
+  display: block;
+  margin: 0;
+  padding: 0;
+  font-size: 8.5px;
+  line-height: 1.12;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #254a3d;
+}
+body .schedule-card .booking .booking-coverage {
+  font-weight: 700;
+}
+body .schedule-card .booking .booking-time {
+  padding-right: 18px;
+}
+body .schedule-card .booking .booking-balance {
+  display: none;
+}
+body .schedule-card .booking-drag-handle {
+  top: auto;
+  bottom: 1px;
+  right: 1px;
+  width: 18px;
+  height: 18px;
+  background: #ffffffa8;
+  border-radius: 4px;
+}
+body .schedule-card .booking-drag-handle svg {
+  width: 12px;
+  height: 12px;
+}
+body .schedule-card .booking[data-label-size="short"] {
+  padding: 2px 3px;
+}
+body .schedule-card .booking[data-label-size="short"] .booking-title {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font-size: min(9px, var(--booking-font-size, 9px));
+  line-height: 1.05;
+  margin-bottom: 1px;
+}
+body .schedule-card .booking[data-label-size="short"] .booking-author {
+  display: none;
+}
+body .schedule-card .booking[data-label-size="short"] .booking-people,
+body .schedule-card .booking[data-label-size="short"] .booking-time {
+  font-size: 7.5px;
+}
+body .schedule-card .booking[data-label-size="tiny"] {
+  padding: 1px 2px;
+  border-width: 1.5px;
+}
+body .schedule-card .booking[data-label-size="tiny"] .booking-title {
+  font-size: var(--booking-font-size, 8px);
+  line-height: 1.02;
+  margin: 0;
+}
+body .schedule-card .booking[data-label-size="tiny"] .booking-people,
+body .schedule-card .booking[data-label-size="tiny"] .booking-time,
+body .schedule-card .booking[data-label-size="tiny"] .booking-drag-handle {
+  display: none !important;
+}
+body .schedule-card .booking[data-label-size="marker"] {
+  padding: 0;
+  border-width: 1px;
+}
+body .schedule-card .booking[data-label-size="marker"] > * {
+  display: none !important;
+}
+body .schedule-card[data-pinching="true"] .booking-drag-handle {
+  pointer-events: none;
+}
+@container (max-width: 80px) {
+  body .schedule-card .booking .booking-title {
+    font-size: min(8.2px, var(--booking-font-size, 8.2px));
+  }
+  body .schedule-card .booking .booking-people,
+  body .schedule-card .booking .booking-time {
+    font-size: 7.2px;
+  }
+}
+@media (max-width: 800px) {
+  body .schedule-card .booking .booking-title {
+    font-size: var(--booking-font-size, 9px);
+  }
+  body .schedule-card .booking .booking-people,
+  body .schedule-card .booking .booking-time {
+    font-size: 8px;
+  }
+  body .schedule-card .booking[data-narrow="true"] .booking-title {
+    font-size: min(8.2px, var(--booking-font-size, 8.2px));
+  }
+  body .schedule-card .booking[data-narrow="true"] .booking-people,
+  body .schedule-card .booking[data-narrow="true"] .booking-time {
+    font-size: 7.2px;
+  }
 }
