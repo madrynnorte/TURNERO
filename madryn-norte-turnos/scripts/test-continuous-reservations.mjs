@@ -163,6 +163,7 @@ try {
   assert.equal(
     (
       await request("/api/reservations/" + moving, "PATCH", {
+        moveScope: "one",
         version: 1,
         startsAt: plus(29),
         endsAt: new Date(Date.parse(plus(29)) + 3600000).toISOString(),

@@ -95,6 +95,8 @@ type Reservation = {
   balance: number;
   seriesId?: string | null;
   recurrenceId?: string | null;
+  recurrenceDate?: string | null;
+  recurrenceTime?: string | null;
   version: number;
   createdByName: string;
   coverage: { id: string; name: string }[];
@@ -143,6 +145,11 @@ type DashboardData = {
 };
 type PendingMove = {
   reservationId: string;
+  moveScope: "one" | "series";
+  recurrenceKey?: string | null;
+  sourceStartsAt: string;
+  sourceDate: string;
+  sourceWeekday: number;
   startsAt: string;
   endsAt: string;
   version: number;
@@ -258,6 +265,11 @@ export default function DashboardApp() {
   const [workOpen, setWorkOpen] = useState(false);
   const [dragged, setDragged] = useState<Reservation | null>(null);
   const [pendingMoves, setPendingMoves] = useState<PendingMove[]>([]);
+  const [moveChoice, setMoveChoice] = useState<{
+    reservation: Reservation;
+    startsAt: string;
+    endsAt: string;
+  } | null>(null);
   const [savingMoves, setSavingMoves] = useState(false);
   const [slotDraft, setSlotDraft] = useState({
     date: weekStart,
@@ -408,10 +420,35 @@ export default function DashboardApp() {
       (data?.reservations ?? []).map((reservation) => {
         const move = [...pendingMoves]
           .reverse()
-          .find((item) => item.reservationId === reservation.id);
-        return move
-          ? { ...reservation, startsAt: move.startsAt, endsAt: move.endsAt }
-          : reservation;
+          .find(
+            (item) =>
+              item.reservationId === reservation.id ||
+              (item.moveScope === "series" &&
+                item.recurrenceKey ===
+                  (reservation.recurrenceId ?? reservation.seriesId) &&
+                (reservation.recurrenceId ||
+                  new Date(
+                    localParts(reservation.startsAt).date + "T12:00:00Z",
+                  ).getUTCDay() === item.sourceWeekday) &&
+                (reservation.recurrenceDate ??
+                  localParts(reservation.startsAt).date) >= item.sourceDate),
+          );
+        if (!move) return reservation;
+        const delta =
+          Date.parse(move.startsAt) - Date.parse(move.sourceStartsAt);
+        const startsAt =
+          move.reservationId === reservation.id
+            ? move.startsAt
+            : new Date(Date.parse(reservation.startsAt) + delta).toISOString();
+        return {
+          ...reservation,
+          startsAt,
+          endsAt: new Date(
+            Date.parse(startsAt) +
+              Date.parse(move.endsAt) -
+              Date.parse(move.startsAt),
+          ).toISOString(),
+        };
       }),
     [data, pendingMoves],
   );
@@ -468,7 +505,11 @@ export default function DashboardApp() {
         Date.parse(item.startsAt) < Date.parse(endsAt) &&
         Date.parse(item.endsAt) > Date.parse(startsAt),
     );
-    if (conflict) {
+    const recurring = Boolean(
+      reservation.recurrenceId ||
+        (reservation.bookingTypeId === "type-fixed" && reservation.seriesId),
+    );
+    if (conflict && (copy || !recurring)) {
       toast.error("Ese horario ya está ocupado en la misma cancha.");
       return;
     }
@@ -513,18 +554,80 @@ export default function DashboardApp() {
       })();
       return;
     }
+    if (
+      reservation.recurrenceId ||
+      (reservation.bookingTypeId === "type-fixed" && reservation.seriesId)
+    ) {
+      setMoveChoice({ reservation, startsAt, endsAt });
+      return;
+    }
+    queueMove(reservation, startsAt, endsAt, "one");
+  };
+  const queueMove = (
+    reservation: Reservation,
+    startsAt: string,
+    endsAt: string,
+    moveScope: "one" | "series",
+  ) => {
+    const recurrenceKey = reservation.recurrenceId ?? reservation.seriesId;
+    const sourceDate =
+      reservation.recurrenceDate ?? localParts(reservation.startsAt).date;
+    if (
+      visualReservations.some(
+        (item) =>
+          item.id !== reservation.id &&
+          item.status !== "cancelado" &&
+          item.courtId === reservation.courtId &&
+          !(
+            moveScope === "series" &&
+            recurrenceKey === (item.recurrenceId ?? item.seriesId) &&
+            (item.recurrenceDate ?? localParts(item.startsAt).date) >=
+              sourceDate
+          ) &&
+          Date.parse(item.startsAt) < Date.parse(endsAt) &&
+          Date.parse(item.endsAt) > Date.parse(startsAt),
+      )
+    ) {
+      toast.error("Ese horario ya está ocupado en la misma cancha.");
+      return;
+    }
+    if (
+      recurrenceKey &&
+      pendingMoves.some(
+        (move) =>
+          move.recurrenceKey === recurrenceKey &&
+          (move.moveScope === "series" || moveScope === "series"),
+      )
+    ) {
+      toast.error(
+        "Guardá o deshacé el movimiento pendiente de esta continuidad antes de volver a moverla.",
+      );
+      return;
+    }
     setMoveTarget(null);
+    setMoveChoice(null);
     setPendingMoves((current) => [
       ...current,
       {
         reservationId: reservation.id,
+        moveScope,
+        recurrenceKey,
+        sourceStartsAt:
+          moveScope === "series" && reservation.recurrenceTime
+            ? toIso(sourceDate, reservation.recurrenceTime)
+            : reservation.startsAt,
+        sourceDate,
+        sourceWeekday: new Date(sourceDate + "T12:00:00Z").getUTCDay(),
         startsAt,
         endsAt,
         version: reservation.version,
       },
     ]);
     toast.message("Movimiento preparado", {
-      description: "Podés deshacerlo o guardar los cambios.",
+      description:
+        moveScope === "series"
+          ? "Esta fecha y las siguientes. Podés deshacer o guardar."
+          : "Solo esta fecha. Podés deshacerlo o guardar los cambios.",
     });
   };
   const undoMove = () => setPendingMoves((current) => current.slice(0, -1));
@@ -550,6 +653,7 @@ export default function DashboardApp() {
               startsAt: move.startsAt,
               endsAt: move.endsAt,
               version: move.version,
+              moveScope: move.moveScope,
             }),
           },
         );
@@ -574,6 +678,19 @@ export default function DashboardApp() {
 
   return (
     <main className="min-h-screen bg-[var(--app-bg)] text-slate-950">
+      <MoveScopeDialog
+        open={Boolean(moveChoice)}
+        onCancel={() => setMoveChoice(null)}
+        onChoose={(scope) => {
+          if (moveChoice)
+            queueMove(
+              moveChoice.reservation,
+              moveChoice.startsAt,
+              moveChoice.endsAt,
+              scope,
+            );
+        }}
+      />
       <Toaster richColors position="top-right" />
       <aside className={`sidebar ${menuOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
@@ -1245,7 +1362,8 @@ function AgendaView({
             {
               "--slot-height": `${zoom}px`,
               "--day-width": `${Math.round(zoom * 3)}px`,
-              "--booking-font-size": `${Math.max(7, Math.min(11, zoom * 0.1 + 5))}px`,
+              "--booking-font-size": `${Math.max(7, zoom * 0.3)}px`,
+              "--booking-meta-size": `${Math.max(7, zoom * 0.18)}px`,
             } as CSSProperties
           }
         >
@@ -1788,6 +1906,52 @@ function ColorField({ defaultValue }: { defaultValue: string }) {
   );
 }
 
+function MoveScopeDialog({
+  open,
+  onChoose,
+  onCancel,
+  busy = false,
+}: {
+  open: boolean;
+  onChoose: (scope: "one" | "series") => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(value) => {
+        if (!value && !busy) onCancel();
+      }}
+    >
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>¿Cómo querés mover el turno fijo?</DialogTitle>
+          <DialogDescription>
+            El cambio puede ser provisorio o continuar desde esta fecha. Las
+            reservas anteriores se conservan.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="move-scope-options">
+          <Button
+            disabled={busy}
+            variant="outline"
+            onClick={() => onChoose("one")}
+          >
+            Solo esta fecha · provisorio
+          </Button>
+          <Button disabled={busy} onClick={() => onChoose("series")}>
+            Esta fecha y toda la continuidad
+          </Button>
+          <Button disabled={busy} variant="ghost" onClick={onCancel}>
+            Cancelar
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function EditReservationDialog({
   reservation,
   setReservation,
@@ -1833,6 +1997,10 @@ function EditReservationForm({
   const [actionBusy, setActionBusy] = useState(false);
   const [deleteChoicesOpen, setDeleteChoicesOpen] = useState(false);
   const [showCopy, setShowCopy] = useState(false);
+  const [pendingEdit, setPendingEdit] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
   const isRecurring = Boolean(
     reservation.recurrenceId ||
       (reservation.bookingTypeId === "type-fixed" && reservation.seriesId),
@@ -1898,28 +2066,18 @@ function EditReservationForm({
       await onSaved();
     }
   };
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy) return;
+  const saveEdit = async (
+    body: Record<string, unknown>,
+    moveScope: "one" | "series" = "one",
+  ) => {
     setBusy(true);
     try {
-      const form = new FormData(event.currentTarget);
-      const date = String(form.get("date"));
-      const time = String(form.get("time"));
-      const minutes = Number(form.get("duration"));
-      const startsAt = toIso(date, time);
-      const endsAt = new Date(
-        Date.parse(startsAt) + minutes * 60000,
-      ).toISOString();
-      const body = Object.fromEntries(form.entries());
       const response = await fetch(`/api/reservations/${reservation.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           ...body,
-          coverage: await resolveCoverage(form),
-          startsAt,
-          endsAt,
+          moveScope,
           version: reservation.version,
           finalPrice: body.listPrice,
         }),
@@ -1928,8 +2086,9 @@ function EditReservationForm({
       if (!response.ok) toast.error(result.error);
       else {
         toast.success("Reserva actualizada");
-        setReservation(null);
+        setPendingEdit(null);
         await onSaved();
+        setReservation(null);
       }
     } catch (error) {
       toast.error(
@@ -1941,6 +2100,40 @@ function EditReservationForm({
       setBusy(false);
     }
   };
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    const startsAt = toIso(String(form.get("date")), String(form.get("time")));
+    const endsAt = new Date(
+      Date.parse(startsAt) + Number(form.get("duration")) * 60000,
+    ).toISOString();
+    setBusy(true);
+    try {
+      const body: Record<string, unknown> = {
+        ...Object.fromEntries(form.entries()),
+        startsAt,
+        endsAt,
+        coverage: await resolveCoverage(form),
+      };
+      if (
+        isRecurring &&
+        (startsAt !== reservation.startsAt ||
+          endsAt !== reservation.endsAt ||
+          body.courtId !== reservation.courtId)
+      ) {
+        setPendingEdit(body);
+        setBusy(false);
+      } else await saveEdit(body);
+    } catch (error) {
+      setBusy(false);
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "No se pudo guardar la reserva.",
+      );
+    }
+  };
   return (
     <Dialog
       open
@@ -1949,6 +2142,14 @@ function EditReservationForm({
       }}
     >
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <MoveScopeDialog
+          open={Boolean(pendingEdit)}
+          busy={busy}
+          onCancel={() => setPendingEdit(null)}
+          onChoose={(scope) => {
+            if (pendingEdit) void saveEdit(pendingEdit, scope);
+          }}
+        />
         <DialogHeader>
           <DialogTitle>Editar reserva</DialogTitle>
           <DialogDescription>

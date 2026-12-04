@@ -2339,7 +2339,7 @@ body .schedule-card .booking .booking-title {
   line-clamp: var(--booking-lines, 3);
   padding: 0;
   margin: 0 0 2px;
-  font-size: 11px;
+  font-size: clamp(7px, min(var(--booking-font-size, 12px), 22cqw), 30px);
   line-height: 1.08;
   overflow: hidden;
   overflow-wrap: anywhere;
@@ -2350,7 +2350,7 @@ body .schedule-card .booking .booking-time {
   display: block;
   margin: 0;
   padding: 0;
-  font-size: 8.5px;
+  font-size: clamp(7px, min(var(--booking-meta-size, 8px), 16cqw), 18px);
   line-height: 1.12;
   font-weight: 500;
   white-space: nowrap;
@@ -2386,7 +2386,7 @@ body .schedule-card .booking[data-label-size="short"] {
 body .schedule-card .booking[data-label-size="short"] .booking-title {
   -webkit-line-clamp: 2;
   line-clamp: 2;
-  font-size: min(9px, var(--booking-font-size, 9px));
+  font-size: clamp(7px, min(var(--booking-font-size, 9px), 22cqw), 30px);
   line-height: 1.05;
   margin-bottom: 1px;
 }
@@ -2395,14 +2395,14 @@ body .schedule-card .booking[data-label-size="short"] .booking-author {
 }
 body .schedule-card .booking[data-label-size="short"] .booking-people,
 body .schedule-card .booking[data-label-size="short"] .booking-time {
-  font-size: 7.5px;
+  font-size: clamp(7px, min(var(--booking-meta-size, 8px), 16cqw), 18px);
 }
 body .schedule-card .booking[data-label-size="tiny"] {
   padding: 1px 2px;
   border-width: 1.5px;
 }
 body .schedule-card .booking[data-label-size="tiny"] .booking-title {
-  font-size: var(--booking-font-size, 8px);
+  font-size: clamp(7px, min(var(--booking-font-size, 8px), 22cqw), 30px);
   line-height: 1.02;
   margin: 0;
 }
@@ -2421,28 +2421,12 @@ body .schedule-card .booking[data-label-size="marker"] > * {
 body .schedule-card[data-pinching="true"] .booking-drag-handle {
   pointer-events: none;
 }
-@container (max-width: 80px) {
-  body .schedule-card .booking .booking-title {
-    font-size: min(8.2px, var(--booking-font-size, 8.2px));
-  }
-  body .schedule-card .booking .booking-people,
-  body .schedule-card .booking .booking-time {
-    font-size: 7.2px;
-  }
+.move-scope-options {
+  display: grid;
+  gap: 8px;
 }
-@media (max-width: 800px) {
-  body .schedule-card .booking .booking-title {
-    font-size: var(--booking-font-size, 9px);
-  }
-  body .schedule-card .booking .booking-people,
-  body .schedule-card .booking .booking-time {
-    font-size: 8px;
-  }
-  body .schedule-card .booking[data-narrow="true"] .booking-title {
-    font-size: min(8.2px, var(--booking-font-size, 8.2px));
-  }
-  body .schedule-card .booking[data-narrow="true"] .booking-people,
-  body .schedule-card .booking[data-narrow="true"] .booking-time {
-    font-size: 7.2px;
-  }
+.move-scope-options button {
+  height: auto;
+  min-height: 42px;
+  white-space: normal;
 }

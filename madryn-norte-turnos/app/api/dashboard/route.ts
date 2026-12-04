@@ -16,6 +16,7 @@ import {
   courts,
   payments,
   reservations,
+  recurringRules,
   staff,
   users,
   workLogs,
@@ -68,6 +69,8 @@ export async function GET(request: Request) {
       finalPrice: reservations.finalPrice,
       seriesId: reservations.seriesId,
       recurrenceId: reservations.recurrenceId,
+      recurrenceDate: reservations.recurrenceDate,
+      recurrenceTime: recurringRules.localTime,
       version: reservations.version,
       createdByName: users.displayName,
     })
@@ -75,6 +78,7 @@ export async function GET(request: Request) {
     .innerJoin(courts, eq(courts.id, reservations.courtId))
     .innerJoin(bookingTypes, eq(bookingTypes.id, reservations.bookingTypeId))
     .innerJoin(users, eq(users.id, reservations.createdBy))
+    .leftJoin(recurringRules, eq(recurringRules.id, reservations.recurrenceId))
     .where(
       and(
         isNull(reservations.deletedAt),

@@ -12,6 +12,7 @@ import {
 import { requireApiUser } from "@/lib/auth";
 import { prepareCoverage } from "@/lib/reservation-coverage";
 import { ensureRecurring, localDay } from "@/lib/recurring-reservations";
+import { moveContinuity } from "@/lib/move-continuity";
 
 function slotsFor(start: string, end: string) {
   const startMs = Date.parse(start);
@@ -58,6 +59,25 @@ export async function PATCH(
   const startsAt = String(payload.startsAt ?? before.startsAt);
   const endsAt = String(payload.endsAt ?? before.endsAt);
   const courtId = String(payload.courtId ?? before.courtId);
+  const scheduleChanged =
+    startsAt !== before.startsAt ||
+    endsAt !== before.endsAt ||
+    courtId !== before.courtId;
+  const recurring = Boolean(
+    before.recurrenceId ||
+      (before.bookingTypeId === "type-fixed" && before.seriesId),
+  );
+  if (
+    recurring &&
+    scheduleChanged &&
+    !["one", "series"].includes(String(payload.moveScope))
+  )
+    return Response.json(
+      { error: "Elegí si el cambio es provisorio o para toda la continuidad." },
+      { status: 400 },
+    );
+  const seriesMove =
+    recurring && scheduleChanged && payload.moveScope === "series";
   const slots = slotsFor(startsAt, endsAt);
   if (!slots)
     return Response.json(
@@ -68,7 +88,7 @@ export async function PATCH(
   if (!["pendiente", "confirmado", "cancelado"].includes(status))
     return Response.json({ error: "Estado inválido" }, { status: 400 });
   await ensureRecurring(startsAt, endsAt);
-  if (status !== "cancelado") {
+  if (status !== "cancelado" && !seriesMove) {
     const conflicts = await db
       .select({ id: reservationSlots.id })
       .from(reservationSlots)
@@ -104,6 +124,41 @@ export async function PATCH(
       endsAt,
       auth.user.id,
     );
+    if (scheduleChanged) {
+      const previous = await db
+        .select()
+        .from(workLogs)
+        .where(eq(workLogs.reservationId, id));
+      if (payload.coverage === undefined)
+        coverage = previous.map((log) => ({
+          ...log,
+          reservationId: undefined,
+        }));
+      coverage = coverage.map((entry) => {
+        const old = previous.find((log) => log.id === entry.id);
+        return {
+          ...entry,
+          startsAt:
+            old && Date.parse(entry.startsAt) === Date.parse(old.startsAt)
+              ? new Date(
+                  Date.parse(entry.startsAt) +
+                    Date.parse(startsAt) -
+                    Date.parse(before.startsAt),
+                ).toISOString()
+              : entry.startsAt,
+          endsAt:
+            old && Date.parse(entry.endsAt) === Date.parse(old.endsAt)
+              ? new Date(
+                  Date.parse(entry.endsAt) +
+                    (Date.parse(old.startsAt) === Date.parse(before.startsAt) &&
+                    Date.parse(old.endsAt) === Date.parse(before.endsAt)
+                      ? Date.parse(endsAt) - Date.parse(before.endsAt)
+                      : Date.parse(startsAt) - Date.parse(before.startsAt)),
+                ).toISOString()
+              : entry.endsAt,
+        };
+      });
+    }
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Personal inválido." },
@@ -116,7 +171,12 @@ export async function PATCH(
       ? 0
       : Number(payload.listPrice ?? before.listPrice);
   const finalPrice =
-    paymentMode === "mensual" ? 0 : Number(payload.finalPrice ?? listPrice);
+    paymentMode === "mensual"
+      ? 0
+      : Number(
+          payload.finalPrice ??
+            (payload.listPrice !== undefined ? listPrice : before.finalPrice),
+        );
   const updates = {
     bookingTypeId,
     seriesId:
@@ -137,6 +197,8 @@ export async function PATCH(
     version: before.version + 1,
     updatedAt: new Date().toISOString(),
   };
+  if (seriesMove)
+    return moveContinuity(db, before, updates, coverage, auth.user.id);
   try {
     await db.batch([
       db.delete(reservationSlots).where(eq(reservationSlots.reservationId, id)),
